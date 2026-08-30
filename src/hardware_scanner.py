@@ -36,7 +36,11 @@ class DiskInfo:
     free_gb: float
     used_percent: float
     is_system_drive: bool
+    drive_type: str = "Disk"               # "NVMe SSD", "SATA SSD", "SSD", "HDD", "Disk"
+    drive_model: str = "Bilinmeyen Sürücü"
+    speed_rating: str = "Standart"         # "Ultra Hızlı (NVMe)", "Hızlı (SSD)", "Standart (HDD)"
     is_best_for_models: bool = False
+    recommendation_reason: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -172,7 +176,7 @@ class HardwareScanner:
 
     @staticmethod
     def get_all_disks() -> List[DiskInfo]:
-        """Detects all physical and mounted storage drives on the system."""
+        """Detects all physical and mounted storage drives on the system with NVMe/SSD/HDD media type classification."""
         disks: List[DiskInfo] = []
         if not psutil:
             return disks
@@ -181,16 +185,41 @@ class HardwareScanner:
         if not system_drive.endswith("\\"):
             system_drive += "\\"
 
+        # Query Windows Storage WMI for physical disk mapping (Drive Letter -> MediaType & BusType)
+        drive_media_map: Dict[str, Dict[str, Any]] = {}
+        try:
+            import pythoncom
+            import win32com.client
+            pythoncom.CoInitialize()
+            wmi_storage = win32com.client.GetObject(r"winmgmts:\\.\root\Microsoft\Windows\Storage")
+
+            pdisks: Dict[str, Dict[str, Any]] = {}
+            for p in wmi_storage.ExecQuery("SELECT DeviceId, FriendlyName, MediaType, BusType FROM MSFT_PhysicalDisk"):
+                pdisks[str(p.DeviceId)] = {
+                    "name": str(getattr(p, "FriendlyName", "Bilinmeyen Disk")),
+                    "media_type": int(getattr(p, "MediaType", 0) or 0),
+                    "bus_type": int(getattr(p, "BusType", 0) or 0),
+                }
+
+            for part in wmi_storage.ExecQuery("SELECT DiskNumber, DriveLetter FROM MSFT_Partition WHERE DriveLetter IS NOT NULL"):
+                d_let = getattr(part, "DriveLetter", 0)
+                if d_let and d_let > 0:
+                    letter = chr(d_let) + ":\\"
+                    d_num = str(getattr(part, "DiskNumber", 0))
+                    drive_media_map[letter.upper()] = pdisks.get(d_num, {})
+        except Exception:
+            pass
+
         try:
             partitions = psutil.disk_partitions(all=False)
             seen_mounts = set()
 
             for part in partitions:
                 mount = part.mountpoint
-                if not mount or mount in seen_mounts:
+                if not mount or mount.upper() in seen_mounts:
                     continue
 
-                # Skip CD-ROM / removable drives with no media
+                # Skip CD-ROM / virtual / non-fixed drives with no media
                 if "cdrom" in part.opts or part.fstype == "":
                     continue
 
@@ -200,32 +229,81 @@ class HardwareScanner:
                     free_gb = round(usage.free / (1024**3), 2)
                     used_pct = usage.percent
 
-                    # Filter out tiny RAM drives / recovery partitions (< 1GB)
                     if total_gb < 1.0:
                         continue
 
-                    is_sys = bool(mount.upper().startswith(system_drive[:2]))
+                    mount_upper = mount.upper()
+                    if not mount_upper.endswith("\\"):
+                        mount_upper += "\\"
+
+                    is_sys = bool(mount_upper.startswith(system_drive[:2]))
+
+                    # Resolve media type (NVMe SSD > SATA SSD > HDD)
+                    info = drive_media_map.get(mount_upper, {})
+                    raw_name = info.get("name", "Bilinmeyen Sürücü")
+                    m_type = info.get("media_type", 0)
+                    b_type = info.get("bus_type", 0)
+
+                    # MediaType: 4=SSD, 3=HDD; BusType: 17=NVMe, 11=SATA
+                    if (m_type == 4 and b_type == 17) or "nvme" in raw_name.lower():
+                        drive_type = "NVMe SSD"
+                        speed_rating = "Ultra Hızlı (NVMe)"
+                    elif m_type == 4 or "ssd" in raw_name.lower():
+                        drive_type = "SATA SSD"
+                        speed_rating = "Hızlı (SSD)"
+                    elif m_type == 3 or "hdd" in raw_name.lower():
+                        drive_type = "HDD"
+                        speed_rating = "Standart (HDD)"
+                    else:
+                        drive_type = "SSD/Disk"
+                        speed_rating = "Standart"
 
                     disks.append(
                         DiskInfo(
-                            mountpoint=mount,
+                            mountpoint=mount_upper,
                             device=part.device,
                             fstype=part.fstype,
                             total_gb=total_gb,
                             free_gb=free_gb,
                             used_percent=used_pct,
                             is_system_drive=is_sys,
+                            drive_type=drive_type,
+                            drive_model=raw_name,
+                            speed_rating=speed_rating,
                             is_best_for_models=False,
                         )
                     )
-                    seen_mounts.add(mount)
+                    seen_mounts.add(mount_upper)
                 except (PermissionError, OSError):
                     continue
 
-            # Mark the drive with the highest free space as best for models
+            # Smart Model Storage Selection: Prioritize NVMe/SSD over HDD when free space is sufficient (>= 20GB)
             if disks:
-                best_disk = max(disks, key=lambda d: d.free_gb)
+                def disk_ai_suitability_score(d: DiskInfo) -> float:
+                    # Type weight
+                    type_score = 150.0 if "NVMe" in d.drive_type else (100.0 if "SSD" in d.drive_type else 20.0)
+                    # Capacity weight (e.g. 50GB -> +25, 200GB -> +100)
+                    cap_score = min(120.0, d.free_gb * 0.5)
+
+                    # Penalty if space is dangerously low for models (< 15GB)
+                    if d.free_gb < 15.0:
+                        return d.free_gb  # low fallback score
+
+                    # If an SSD has at least 30GB free, prefer it over a 1TB HDD for 30x faster model load times
+                    if "SSD" in d.drive_type and d.free_gb >= 30.0:
+                        type_score += 100.0
+
+                    return type_score + cap_score
+
+                best_disk = max(disks, key=disk_ai_suitability_score)
                 best_disk.is_best_for_models = True
+
+                if "NVMe" in best_disk.drive_type:
+                    best_disk.recommendation_reason = f"Işık Hızında NVMe SSD ({best_disk.free_gb} GB Boş - Anında Model Yükleme)"
+                elif "SSD" in best_disk.drive_type:
+                    best_disk.recommendation_reason = f"Hızlı SSD ({best_disk.free_gb} GB Boş - Akıcı Model Yükleme)"
+                else:
+                    best_disk.recommendation_reason = f"Geniş Depolama Alanı ({best_disk.free_gb} GB Boş - HDD)"
 
         except Exception:
             pass
