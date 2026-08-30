@@ -1,0 +1,17 @@
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Local App Data Cache
+models_cache.json
+
+# IDE / Editor files
+.vscode/
+.idea/
