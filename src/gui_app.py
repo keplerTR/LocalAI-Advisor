@@ -1,9 +1,10 @@
 """
 Modern Desktop GUI for LocalAI Advisor
-Features:
-- Multi-Disk Storage Engine (Detects and displays all SSD/HDD/NVMe drives with recommended model storage indicator).
-- Dynamic Online Model Sync (Connects to Hugging Face & Ollama APIs to discover and update new LLMs in real-time).
-- Non-blocking multi-threaded scanning and Windows 11 Dark Mode UI.
+Engineered for zero UI lag:
+- Asynchronous multi-threaded scanning & syncing.
+- Debounced search filtering (200ms) with lazy chunk pagination (instant typing).
+- Multi-Disk storage engine with NVMe/SSD/HDD speed prioritization.
+- 1-Click model deployment commands.
 """
 
 import os
@@ -71,11 +72,15 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.is_syncing_online: bool = False
         self.online_status_msg: str = "Dahili Model Veritabanı"
 
+        # Search Debounce & Pagination (Eliminates UI lag)
+        self._search_debounce_job = None
+        self.catalog_display_limit: int = 25
+
         # Layout Setup
         self._create_layout()
 
         # Initial Non-blocking Scan
-        self.after(50, self.perform_system_scan_threaded)
+        self.after(40, self.perform_system_scan_threaded)
 
     def _create_layout(self):
         """Builds top-level layout containers."""
@@ -223,7 +228,7 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         self.online_lbl = ctk.CTkLabel(
             self.status_bar,
-            text=f"🌐 {self.online_status_msg} | v1.2.0 Standalone",
+            text=f"🌐 {self.online_status_msg} | v1.2.1 Standalone",
             font=ctk.CTkFont(size=11),
             text_color="#64748B",
         )
@@ -281,7 +286,7 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.btn_sync_online.configure(state="normal", text="🌐 HuggingFace Güncelle")
         self.report = report
         self.online_status_msg = f"Hugging Face Canlı ({count} Model)"
-        self.online_lbl.configure(text=f"🌐 {self.online_status_msg} | v1.2.0 Standalone")
+        self.online_lbl.configure(text=f"🌐 {self.online_status_msg} | v1.2.1 Standalone")
         self.status_lbl.configure(text=f"✅ {msg}")
         self._render_featured_section()
         self._render_catalog_section()
@@ -324,7 +329,7 @@ class LocalAIAdvisorApp(ctk.CTk):
         self._render_catalog_section()
 
     def _render_hardware_cards(self):
-        """Renders 4 modern cards for CPU, GPU, RAM, and System Storage."""
+        """Renders 4 modern cards for CPU, GPU, RAM, and Primary Storage."""
         for widget in self.hardware_section.winfo_children():
             widget.destroy()
 
@@ -370,11 +375,13 @@ class LocalAIAdvisorApp(ctk.CTk):
         # Card 4: Primary Storage Summary
         disk_frame = ctk.CTkFrame(self.hardware_section, fg_color="#1E293B", corner_radius=10, border_width=1, border_color="#334155")
         disk_frame.grid(row=0, column=3, padx=5, pady=4, sticky="nsew")
-        self._create_card_header(disk_frame, "💾 SİSTEM DİSKİ (C:)", "#FBBF24")
         
         pri_d = specs.primary_disk
+        pri_title = f"💾 SİSTEM DİSKİ ({pri_d.mountpoint if pri_d else 'C:'})"
+        self._create_card_header(disk_frame, pri_title, "#FBBF24")
+        
         if pri_d:
-            ctk.CTkLabel(disk_frame, text=f"{pri_d.free_gb} GB Boş", font=ctk.CTkFont(size=13, weight="bold"), text_color="#F8FAFC").pack(anchor="w", padx=14, pady=(2, 2))
+            ctk.CTkLabel(disk_frame, text=f"{pri_d.free_gb} GB Boş [{pri_d.drive_type}]", font=ctk.CTkFont(size=13, weight="bold"), text_color="#F8FAFC").pack(anchor="w", padx=14, pady=(2, 2))
             ctk.CTkLabel(disk_frame, text=f"Toplam: {pri_d.total_gb} GB ({pri_d.fstype})", font=ctk.CTkFont(size=11), text_color="#94A3B8").pack(anchor="w", padx=14)
             disk_bar = ctk.CTkProgressBar(disk_frame, height=6, progress_color="#F59E0B", fg_color="#334155")
             disk_bar.pack(fill="x", padx=14, pady=(6, 10))
@@ -383,7 +390,7 @@ class LocalAIAdvisorApp(ctk.CTk):
             ctk.CTkLabel(disk_frame, text="Disk Bulunamadı", font=ctk.CTkFont(size=12)).pack(padx=14, pady=10)
 
     def _render_disks_section(self):
-        """Renders the comprehensive multi-disk storage bar."""
+        """Renders the comprehensive multi-disk storage bar with NVMe/SSD media tags."""
         for widget in self.disks_section.winfo_children():
             widget.destroy()
 
@@ -411,7 +418,6 @@ class LocalAIAdvisorApp(ctk.CTk):
         d_grid = ctk.CTkFrame(content, fg_color="transparent")
         d_grid.pack(fill="x")
         
-        # Configure columns dynamically
         cols = max(1, len(self.specs.disks))
         d_grid.columnconfigure(list(range(cols)), weight=1, uniform="disk_col")
 
@@ -424,11 +430,20 @@ class LocalAIAdvisorApp(ctk.CTk):
             top = ctk.CTkFrame(d_box, fg_color="transparent")
             top.pack(fill="x", padx=10, pady=(8, 2))
 
-            ctk.CTkLabel(top, text=f"📁 Sürücü {d.mountpoint}", font=ctk.CTkFont(size=13, weight="bold"), text_color="#F8FAFC").pack(side="left")
-            if d.is_best_for_models and len(self.specs.disks) > 1:
-                ctk.CTkLabel(top, text="⭐ En Geniş Disk", font=ctk.CTkFont(size=10, weight="bold"), text_color="#10B981", fg_color="#064E3B", corner_radius=4, padx=6).pack(side="right")
+            ctk.CTkLabel(top, text=f"📁 Sürücü {d.mountpoint} [{d.drive_type}]", font=ctk.CTkFont(size=13, weight="bold"), text_color="#F8FAFC").pack(side="left")
+            if d.is_best_for_models:
+                badge_text = "⭐ Önerilen Hızlı Disk (NVMe)" if "NVMe" in d.drive_type else ("⭐ Önerilen (SSD)" if "SSD" in d.drive_type else "⭐ En Geniş Disk")
+                ctk.CTkLabel(top, text=badge_text, font=ctk.CTkFont(size=10, weight="bold"), text_color="#10B981", fg_color="#064E3B", corner_radius=4, padx=6).pack(side="right")
             elif d.is_system_drive:
                 ctk.CTkLabel(top, text="Windows (C:)", font=ctk.CTkFont(size=10), text_color="#94A3B8").pack(side="right")
+
+            # Details
+            ctk.CTkLabel(
+                d_box,
+                text=f"{d.drive_model} • {d.speed_rating}",
+                font=ctk.CTkFont(size=10),
+                text_color="#94A3B8",
+            ).pack(anchor="w", padx=10)
 
             ctk.CTkLabel(
                 d_box,
@@ -437,7 +452,7 @@ class LocalAIAdvisorApp(ctk.CTk):
                 text_color="#CBD5E1",
             ).pack(anchor="w", padx=10, pady=(2, 4))
 
-            p = ctk.CTkProgressBar(d_box, height=5, progress_color="#10B981" if d.free_gb > 50 else "#F59E0B", fg_color="#334155")
+            p = ctk.CTkProgressBar(d_box, height=5, progress_color="#10B981" if d.free_gb > 40 else "#F59E0B", fg_color="#334155")
             p.pack(fill="x", padx=10, pady=(0, 8))
             p.set(d.used_percent / 100.0)
 
@@ -595,12 +610,13 @@ class LocalAIAdvisorApp(ctk.CTk):
         top_bar = ctk.CTkFrame(self.catalog_section, fg_color="transparent")
         top_bar.pack(fill="x", pady=(6, 8))
 
-        ctk.CTkLabel(
+        self.catalog_title_lbl = ctk.CTkLabel(
             top_bar,
             text=f"📚 TÜM MODELLER ({len(self.report.all_recommendations)} Model Listeleniyor)",
             font=ctk.CTkFont(size=14, weight="bold"),
             text_color="#F8FAFC",
-        ).pack(side="left")
+        )
+        self.catalog_title_lbl.pack(side="left")
 
         search_frame = ctk.CTkFrame(top_bar, fg_color="transparent")
         search_frame.pack(side="right")
@@ -614,7 +630,8 @@ class LocalAIAdvisorApp(ctk.CTk):
             border_color="#334155",
         )
         self.search_entry.pack(side="left", padx=(0, 6))
-        self.search_entry.bind("<KeyRelease>", self._on_search_change)
+        # Debounced search input (200ms) to eliminate typing lag
+        self.search_entry.bind("<KeyRelease>", self._on_search_key_press)
 
         tabs_frame = ctk.CTkFrame(self.catalog_section, fg_color="#1E293B", height=38, corner_radius=8)
         tabs_frame.pack(fill="x", pady=(0, 8))
@@ -646,13 +663,25 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         self._populate_model_rows()
 
-    def _on_search_change(self, event=None):
+    def _on_search_key_press(self, event=None):
+        """Debounces search input by 200ms to eliminate UI stutter while typing."""
+        if self._search_debounce_job:
+            self.after_cancel(self._search_debounce_job)
+        self._search_debounce_job = self.after(200, self._execute_search)
+
+    def _execute_search(self):
         self.search_query = self.search_entry.get().strip().lower()
+        self.catalog_display_limit = 25  # reset limit on search
         self._populate_model_rows()
 
     def _set_category_filter(self, category_val: str):
         self.current_category_filter = category_val
+        self.catalog_display_limit = 25
         self._render_catalog_section()
+
+    def _load_more_models(self):
+        self.catalog_display_limit += 25
+        self._populate_model_rows()
 
     def _populate_model_rows(self):
         for widget in self.rows_container.winfo_children():
@@ -675,8 +704,26 @@ class LocalAIAdvisorApp(ctk.CTk):
             ctk.CTkLabel(no_res, text="🔍 Aradığınız kriterlere uygun model bulunamadı.", font=ctk.CTkFont(size=13), text_color="#94A3B8").pack(pady=20)
             return
 
-        for rec in filtered:
+        # Render chunk of models (pagination to keep UI blazing fast)
+        chunk = filtered[:self.catalog_display_limit]
+        for rec in chunk:
             self._build_model_row(rec)
+
+        # "Daha Fazla Göster" Button if more models exist
+        if len(filtered) > self.catalog_display_limit:
+            more_frame = ctk.CTkFrame(self.rows_container, fg_color="transparent")
+            more_frame.pack(fill="x", pady=10)
+            remaining = len(filtered) - self.catalog_display_limit
+            btn_more = ctk.CTkButton(
+                more_frame,
+                text=f"⬇️ Daha Fazla Model Göster ({remaining} Model Kaldı)",
+                height=34,
+                fg_color="#334155",
+                hover_color="#475569",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=self._load_more_models,
+            )
+            btn_more.pack(pady=4)
 
     def _build_model_row(self, rec: ModelRecommendation):
         row = ctk.CTkFrame(
@@ -842,7 +889,7 @@ class LocalAIAdvisorApp(ctk.CTk):
             if best_d:
                 d_tip = ctk.CTkFrame(scroll, fg_color="#1E293B", corner_radius=10, border_width=1, border_color="#10B981")
                 d_tip.pack(fill="x", pady=6)
-                ctk.CTkLabel(d_tip, text=f"💡 İpucu: Modelleri {best_d[0].mountpoint} Diskine Kaydetme", font=ctk.CTkFont(size=13, weight="bold"), text_color="#34D399").pack(anchor="w", padx=14, pady=(10, 4))
+                ctk.CTkLabel(d_tip, text=f"💡 İpucu: Modelleri {best_d[0].mountpoint} ({best_d[0].drive_type}) Diskine Kaydetme", font=ctk.CTkFont(size=13, weight="bold"), text_color="#34D399").pack(anchor="w", padx=14, pady=(10, 4))
                 ctk.CTkLabel(d_tip, text=f"Ollama varsayılan olarak C: diskine indirir. Geniş alanınız olan {best_d[0].mountpoint} ({best_d[0].free_gb} GB Boş) diskine kaydetmek için Windows Ortam Değişkenlerine OLLAMA_MODELS = {best_d[0].mountpoint}ollama_models ekleyebilirsiniz.", font=ctk.CTkFont(size=11), text_color="#CBD5E1", wraplength=520, justify="left").pack(anchor="w", padx=14, pady=(0, 10))
 
     def export_report_html(self):
@@ -869,7 +916,7 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         # HTML
         disks_html = "".join([
-            f"<li><strong>{d.mountpoint} ({d.fstype}):</strong> {d.free_gb} GB Boş / {d.total_gb} GB {'(⭐ Model Depolama İçin Önerilen)' if d.is_best_for_models else ''}</li>"
+            f"<li><strong>{d.mountpoint} [{d.drive_type}] ({d.fstype}):</strong> {d.free_gb} GB Boş / {d.total_gb} GB {'(⭐ Önerilen Depolama Sürücüsü)' if d.is_best_for_models else ''} - <small>{d.drive_model}</small></li>"
             for d in self.specs.disks
         ])
 
