@@ -1,10 +1,10 @@
 """
 Modern Desktop GUI for LocalAI Advisor
-Engineered for zero UI lag:
-- Asynchronous multi-threaded scanning & syncing.
-- Debounced search filtering (200ms) with lazy chunk pagination (instant typing).
-- Multi-Disk storage engine with NVMe/SSD/HDD speed prioritization.
-- 1-Click model deployment commands.
+Features:
+- Precision scroll rendering with clean canvas clearing, strict viewport clipping, and forced IDLE tasks synchronization.
+- Multi-Disk Storage Engine (NVMe SSD > SATA SSD > HDD speed prioritization).
+- Dynamic Online Model Sync with Hugging Face & Ollama APIs.
+- Non-blocking multi-threaded scanning and debounced search filtering.
 """
 
 import os
@@ -72,12 +72,15 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.is_syncing_online: bool = False
         self.online_status_msg: str = "Dahili Model Veritabanı"
 
-        # Search Debounce & Pagination (Eliminates UI lag)
+        # Search Debounce & Pagination
         self._search_debounce_job = None
         self.catalog_display_limit: int = 25
 
         # Layout Setup
         self._create_layout()
+
+        # Bind MouseWheel recursively for ultra-smooth scrolling across all widgets
+        self._setup_smooth_scrolling()
 
         # Initial Non-blocking Scan
         self.after(40, self.perform_system_scan_threaded)
@@ -106,13 +109,13 @@ class LocalAIAdvisorApp(ctk.CTk):
         # 1. Hardware Summary Section
         self.hardware_section = ctk.CTkFrame(self.main_container, fg_color="transparent")
 
-        # 2. Multi-Disk Storage Section (Detailed All Drives Banner)
+        # 2. Multi-Disk Storage Section
         self.disks_section = ctk.CTkFrame(self.main_container, fg_color="#1E293B", corner_radius=12, border_width=1, border_color="#334155")
 
         # 3. Tier Banner Section
         self.tier_banner = ctk.CTkFrame(self.main_container, fg_color="#1E293B", corner_radius=12, border_width=1, border_color="#334155")
 
-        # 4. Featured Recommendations Section (Top Picks)
+        # 4. Featured Recommendations Section
         self.featured_section = ctk.CTkFrame(self.main_container, fg_color="transparent")
 
         # 5. Catalog / All Models Section
@@ -122,6 +125,33 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.status_bar = ctk.CTkFrame(self, height=32, corner_radius=0, fg_color="#1E293B")
         self.status_bar.pack(fill="x", side="bottom")
         self._build_status_bar()
+
+    def _setup_smooth_scrolling(self):
+        """Configures strict clipping, scrollregion recalculation, and smooth mousewheel handling."""
+        if hasattr(self.main_container, "_parent_canvas"):
+            canvas = self.main_container._parent_canvas
+
+            def on_canvas_configure(event):
+                # Ensure the scrollable interior window width matches the visible canvas (strict clipping)
+                try:
+                    canvas.configure(scrollregion=canvas.bbox("all"))
+                    self.update_idletasks()
+                except Exception:
+                    pass
+
+            canvas.bind("<Configure>", on_canvas_configure)
+
+            # Global mousewheel binding for smooth responsive scrolling on Windows
+            def on_mousewheel(event):
+                try:
+                    # Windows delta is typically multiples of 120
+                    delta = int(-1 * (event.delta / 120))
+                    canvas.yview_scroll(delta, "units")
+                    self.update_idletasks()
+                except Exception:
+                    pass
+
+            self.bind_all("<MouseWheel>", on_mousewheel, add="+")
 
     def _build_header(self):
         """Builds the top header with logo, title, and action buttons."""
@@ -228,7 +258,7 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         self.online_lbl = ctk.CTkLabel(
             self.status_bar,
-            text=f"🌐 {self.online_status_msg} | v1.2.1 Standalone",
+            text=f"🌐 {self.online_status_msg} | v1.2.2 Standalone",
             font=ctk.CTkFont(size=11),
             text_color="#64748B",
         )
@@ -248,6 +278,7 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.tier_banner.pack_forget()
         self.featured_section.pack_forget()
         self.catalog_section.pack_forget()
+        self.update_idletasks()
 
         def scan_worker():
             try:
@@ -286,7 +317,7 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.btn_sync_online.configure(state="normal", text="🌐 HuggingFace Güncelle")
         self.report = report
         self.online_status_msg = f"Hugging Face Canlı ({count} Model)"
-        self.online_lbl.configure(text=f"🌐 {self.online_status_msg} | v1.2.1 Standalone")
+        self.online_lbl.configure(text=f"🌐 {self.online_status_msg} | v1.2.2 Standalone")
         self.status_lbl.configure(text=f"✅ {msg}")
         self._render_featured_section()
         self._render_catalog_section()
@@ -321,17 +352,31 @@ class LocalAIAdvisorApp(ctk.CTk):
         messagebox.showerror("Tarama Hatası", f"Donanım taranırken bir hata oluştu:\n{error_msg}")
 
     def _render_all(self):
-        """Renders all sections after data is loaded."""
+        """Cleans and re-renders all sections with forced redraw sync."""
         self._render_hardware_cards()
         self._render_disks_section()
         self._render_tier_banner()
         self._render_featured_section()
         self._render_catalog_section()
+        self._sync_scroll_bounds()
+
+    def _sync_scroll_bounds(self):
+        """Forces immediate GDI/Tkinter geometry synchronization to eliminate ghost clipping artifacts."""
+        self.update_idletasks()
+        if hasattr(self.main_container, "_parent_canvas"):
+            try:
+                canvas = self.main_container._parent_canvas
+                bbox = canvas.bbox("all")
+                if bbox:
+                    canvas.configure(scrollregion=bbox)
+            except Exception:
+                pass
 
     def _render_hardware_cards(self):
-        """Renders 4 modern cards for CPU, GPU, RAM, and Primary Storage."""
+        """Renders 4 modern cards for CPU, GPU, RAM, and Primary Storage with clean clearing."""
         for widget in self.hardware_section.winfo_children():
             widget.destroy()
+        self.hardware_section.update_idletasks()
 
         self.hardware_section.columnconfigure((0, 1, 2, 3), weight=1, uniform="hw_card")
 
@@ -390,9 +435,10 @@ class LocalAIAdvisorApp(ctk.CTk):
             ctk.CTkLabel(disk_frame, text="Disk Bulunamadı", font=ctk.CTkFont(size=12)).pack(padx=14, pady=10)
 
     def _render_disks_section(self):
-        """Renders the comprehensive multi-disk storage bar with NVMe/SSD media tags."""
+        """Renders the multi-disk storage bar with NVMe/SSD tags and clean clearing."""
         for widget in self.disks_section.winfo_children():
             widget.destroy()
+        self.disks_section.update_idletasks()
 
         content = ctk.CTkFrame(self.disks_section, fg_color="transparent")
         content.pack(fill="x", padx=18, pady=12)
@@ -432,7 +478,7 @@ class LocalAIAdvisorApp(ctk.CTk):
 
             ctk.CTkLabel(top, text=f"📁 Sürücü {d.mountpoint} [{d.drive_type}]", font=ctk.CTkFont(size=13, weight="bold"), text_color="#F8FAFC").pack(side="left")
             if d.is_best_for_models:
-                badge_text = "⭐ Önerilen Hızlı Disk (NVMe)" if "NVMe" in d.drive_type else ("⭐ Önerilen (SSD)" if "SSD" in d.drive_type else "⭐ En Geniş Disk")
+                badge_text = "⭐ Önerilen (NVMe)" if "NVMe" in d.drive_type else ("⭐ Önerilen (SSD)" if "SSD" in d.drive_type else "⭐ En Geniş Disk")
                 ctk.CTkLabel(top, text=badge_text, font=ctk.CTkFont(size=10, weight="bold"), text_color="#10B981", fg_color="#064E3B", corner_radius=4, padx=6).pack(side="right")
             elif d.is_system_drive:
                 ctk.CTkLabel(top, text="Windows (C:)", font=ctk.CTkFont(size=10), text_color="#94A3B8").pack(side="right")
@@ -462,9 +508,10 @@ class LocalAIAdvisorApp(ctk.CTk):
         ctk.CTkLabel(hdr, text=title, font=ctk.CTkFont(size=11, weight="bold"), text_color=color).pack(side="left")
 
     def _render_tier_banner(self):
-        """Renders the AI capability tier banner."""
+        """Renders the AI capability tier banner with clean clearing."""
         for widget in self.tier_banner.winfo_children():
             widget.destroy()
+        self.tier_banner.update_idletasks()
 
         content = ctk.CTkFrame(self.tier_banner, fg_color="transparent")
         content.pack(fill="x", padx=18, pady=12)
@@ -498,9 +545,10 @@ class LocalAIAdvisorApp(ctk.CTk):
         desc_lbl.pack(anchor="w", pady=(4, 0))
 
     def _render_featured_section(self):
-        """Renders 4 top recommendation cards."""
+        """Renders 4 top recommendation cards with clean clearing."""
         for widget in self.featured_section.winfo_children():
             widget.destroy()
+        self.featured_section.update_idletasks()
 
         hdr = ctk.CTkFrame(self.featured_section, fg_color="transparent")
         hdr.pack(fill="x", pady=(0, 8))
@@ -603,9 +651,10 @@ class LocalAIAdvisorApp(ctk.CTk):
         cmd_btn.pack(fill="x", padx=8, pady=(0, 8))
 
     def _render_catalog_section(self):
-        """Renders the filterable table of all models."""
+        """Renders the catalog header, category tabs, and search bar."""
         for widget in self.catalog_section.winfo_children():
             widget.destroy()
+        self.catalog_section.update_idletasks()
 
         top_bar = ctk.CTkFrame(self.catalog_section, fg_color="transparent")
         top_bar.pack(fill="x", pady=(6, 8))
@@ -630,7 +679,6 @@ class LocalAIAdvisorApp(ctk.CTk):
             border_color="#334155",
         )
         self.search_entry.pack(side="left", padx=(0, 6))
-        # Debounced search input (200ms) to eliminate typing lag
         self.search_entry.bind("<KeyRelease>", self._on_search_key_press)
 
         tabs_frame = ctk.CTkFrame(self.catalog_section, fg_color="#1E293B", height=38, corner_radius=8)
@@ -664,14 +712,13 @@ class LocalAIAdvisorApp(ctk.CTk):
         self._populate_model_rows()
 
     def _on_search_key_press(self, event=None):
-        """Debounces search input by 200ms to eliminate UI stutter while typing."""
         if self._search_debounce_job:
             self.after_cancel(self._search_debounce_job)
         self._search_debounce_job = self.after(200, self._execute_search)
 
     def _execute_search(self):
         self.search_query = self.search_entry.get().strip().lower()
-        self.catalog_display_limit = 25  # reset limit on search
+        self.catalog_display_limit = 25
         self._populate_model_rows()
 
     def _set_category_filter(self, category_val: str):
@@ -684,8 +731,11 @@ class LocalAIAdvisorApp(ctk.CTk):
         self._populate_model_rows()
 
     def _populate_model_rows(self):
+        """Cleans existing rows and renders paginated cards with forced geometry update."""
+        # 1. Completely delete existing rows and flush pending Tkinter events
         for widget in self.rows_container.winfo_children():
             widget.destroy()
+        self.rows_container.update_idletasks()
 
         filtered: List[ModelRecommendation] = []
         for rec in self.report.all_recommendations:
@@ -702,14 +752,15 @@ class LocalAIAdvisorApp(ctk.CTk):
             no_res = ctk.CTkFrame(self.rows_container, fg_color="#1E293B", corner_radius=10)
             no_res.pack(fill="x", pady=20)
             ctk.CTkLabel(no_res, text="🔍 Aradığınız kriterlere uygun model bulunamadı.", font=ctk.CTkFont(size=13), text_color="#94A3B8").pack(pady=20)
+            self._sync_scroll_bounds()
             return
 
-        # Render chunk of models (pagination to keep UI blazing fast)
+        # 2. Render chunk of models (pagination prevents UI lag)
         chunk = filtered[:self.catalog_display_limit]
         for rec in chunk:
             self._build_model_row(rec)
 
-        # "Daha Fazla Göster" Button if more models exist
+        # 3. "Daha Fazla Göster" Button if remaining models exist
         if len(filtered) > self.catalog_display_limit:
             more_frame = ctk.CTkFrame(self.rows_container, fg_color="transparent")
             more_frame.pack(fill="x", pady=10)
@@ -724,6 +775,9 @@ class LocalAIAdvisorApp(ctk.CTk):
                 command=self._load_more_models,
             )
             btn_more.pack(pady=4)
+
+        # 4. Synchronize scroll boundaries cleanly
+        self._sync_scroll_bounds()
 
     def _build_model_row(self, rec: ModelRecommendation):
         row = ctk.CTkFrame(
@@ -890,7 +944,7 @@ class LocalAIAdvisorApp(ctk.CTk):
                 d_tip = ctk.CTkFrame(scroll, fg_color="#1E293B", corner_radius=10, border_width=1, border_color="#10B981")
                 d_tip.pack(fill="x", pady=6)
                 ctk.CTkLabel(d_tip, text=f"💡 İpucu: Modelleri {best_d[0].mountpoint} ({best_d[0].drive_type}) Diskine Kaydetme", font=ctk.CTkFont(size=13, weight="bold"), text_color="#34D399").pack(anchor="w", padx=14, pady=(10, 4))
-                ctk.CTkLabel(d_tip, text=f"Ollama varsayılan olarak C: diskine indirir. Geniş alanınız olan {best_d[0].mountpoint} ({best_d[0].free_gb} GB Boş) diskine kaydetmek için Windows Ortam Değişkenlerine OLLAMA_MODELS = {best_d[0].mountpoint}ollama_models ekleyebilirsiniz.", font=ctk.CTkFont(size=11), text_color="#CBD5E1", wraplength=520, justify="left").pack(anchor="w", padx=14, pady=(0, 10))
+                ctk.CTkLabel(d_tip, text=f"Ollama varsayılan olarak C: diskine indirir. Hızlı/geniş alanınız olan {best_d[0].mountpoint} ({best_d[0].free_gb} GB Boş) diskine kaydetmek için Windows Ortam Değişkenlerine OLLAMA_MODELS = {best_d[0].mountpoint}ollama_models ekleyebilirsiniz.", font=ctk.CTkFont(size=11), text_color="#CBD5E1", wraplength=520, justify="left").pack(anchor="w", padx=14, pady=(0, 10))
 
     def export_report_html(self):
         if not self.specs or not self.report:
