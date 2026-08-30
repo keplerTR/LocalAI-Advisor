@@ -3,15 +3,22 @@ build/
 dist/
 *.spec
 
-# Python cache
+# Python virtual environment & cache
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
+.venv/
+venv/
+ENV/
+env/
 
-# Local App Data Cache
+# Application runtime cache & logs
 models_cache.json
+*.log
 
-# IDE / Editor files
+# IDE & OS files
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db

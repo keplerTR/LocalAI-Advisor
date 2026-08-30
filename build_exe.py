@@ -1,75 +1,81 @@
 """
-Build script to compile LocalAI Advisor into a standalone Windows .EXE
-Configures custom application logo, icon, and PyInstaller hooks.
+Build Automation Script for LocalAI Advisor
+Compiles LocalAI Advisor into a standalone, portable Windows .exe using PyInstaller.
 """
 
 import os
 import sys
 import subprocess
-import shutil
-
-if hasattr(sys.stdout, "reconfigure"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 SRC_DIR = os.path.join(PROJECT_DIR, "src")
-MAIN_SCRIPT = os.path.join(SRC_DIR, "main.py")
-DIST_DIR = os.path.join(PROJECT_DIR, "dist")
-BUILD_DIR = os.path.join(PROJECT_DIR, "build")
 ASSETS_DIR = os.path.join(PROJECT_DIR, "assets")
-ICON_PATH = os.path.join(ASSETS_DIR, "app_icon.ico")
+MAIN_PY = os.path.join(SRC_DIR, "main.py")
+ICON_ICO = os.path.join(ASSETS_DIR, "app_icon.ico")
 
 
-def build_onefile():
+def build_executable():
     print("=" * 60)
-    print(">> LocalAI Advisor Standalone .EXE Derlemesi Baslatiliyor...")
+    print(">> Starting LocalAI Advisor Standalone .EXE Compilation...")
     print("=" * 60)
 
-    # Ensure logo and icon exist
-    if not os.path.exists(ICON_PATH):
-        print(">> Logo ve ikon olusturuluyor...")
-        subprocess.run([sys.executable, os.path.join(PROJECT_DIR, "generate_logo.py")], cwd=PROJECT_DIR)
+    # Ensure icon exists
+    if not os.path.exists(ICON_ICO):
+        print(">> Generating application icons...")
+        subprocess.run([sys.executable, os.path.join(PROJECT_DIR, "generate_logo.py")], check=True)
 
-    pyinstaller_args = [
+    cmd = [
         sys.executable,
-        "-m", "PyInstaller",
+        "-m",
+        "PyInstaller",
         "--noconfirm",
         "--clean",
-        "--onefile",                                   # Single standalone portable exe
-        "--windowed",                                  # Pure GUI (no console flash)
-        "--name", "LocalAI-Advisor",
-        "--icon", ICON_PATH,                           # Embed Windows .ico icon
-        "--add-data", f"{ASSETS_DIR};assets",          # Bundle assets (logo, icons)
-        "--paths", SRC_DIR,
-        "--collect-all", "customtkinter",
-        "--collect-all", "wmi",
-        "--hidden-import", "pynvml",
-        "--hidden-import", "win32api",
-        "--hidden-import", "win32con",
-        "--hidden-import", "win32gui",
-        "--hidden-import", "PIL",
-        "--hidden-import", "darkdetect",
-        "--hidden-import", "ctypes",
-        MAIN_SCRIPT,
+        "--onefile",
+        "--windowed",
+        "--name",
+        "LocalAI-Advisor",
+        "--icon",
+        ICON_ICO,
+        "--add-data",
+        f"{ASSETS_DIR};assets",
+        "--paths",
+        SRC_DIR,
+        "--collect-all",
+        "customtkinter",
+        "--collect-all",
+        "wmi",
+        "--hidden-import",
+        "pynvml",
+        "--hidden-import",
+        "win32api",
+        "--hidden-import",
+        "win32con",
+        "--hidden-import",
+        "win32gui",
+        "--hidden-import",
+        "PIL",
+        "--hidden-import",
+        "darkdetect",
+        "--hidden-import",
+        "ctypes",
+        MAIN_PY,
     ]
 
-    print(f"Calistirilacak komut:\n{' '.join(pyinstaller_args)}\n")
-    res = subprocess.run(pyinstaller_args, cwd=PROJECT_DIR)
+    print("Executing command:")
+    print(" ".join(cmd))
+    print("\n")
 
-    if res.returncode == 0:
-        exe_path = os.path.join(DIST_DIR, "LocalAI-Advisor.exe")
+    subprocess.run(cmd, cwd=PROJECT_DIR, check=True)
+
+    dist_exe = os.path.join(PROJECT_DIR, "dist", "LocalAI-Advisor.exe")
+    if os.path.exists(dist_exe):
+        size_mb = os.path.getsize(dist_exe) / (1024 * 1024)
         print("\n" + "=" * 60)
-        print(">> TEK DOSYA (PORTABLE) .EXE BASARIYLA DERLENDI!")
-        print(f">> Dosya Yolu: {exe_path}")
+        print(">> STANDALONE (PORTABLE) .EXE COMPILED SUCCESSFULLY!")
+        print(f">> Executable Path: {dist_exe}")
+        print(f">> Executable Size: {size_mb:.2f} MB")
         print("=" * 60)
-    else:
-        print("\n>> Derleme sirasinda bir hata meydana geldi.")
-        sys.exit(res.returncode)
 
 
 if __name__ == "__main__":
-    build_onefile()
+    build_executable()

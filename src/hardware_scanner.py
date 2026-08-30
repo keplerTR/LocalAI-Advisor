@@ -1,6 +1,8 @@
 """
 Hardware Scanner Module for LocalAI Advisor
-High-speed, native multi-disk, CPU, GPU, VRAM, and RAM detection.
+High-speed, native Windows in-process hardware diagnostic engine.
+Scans CPU, AVX/AVX2/AVX-512 instructions, dedicated GPUs (NVIDIA/AMD/Intel VRAM),
+System RAM, and physical storage media (NVMe SSD, SATA SSD, HDD).
 """
 
 import os
@@ -37,8 +39,8 @@ class DiskInfo:
     used_percent: float
     is_system_drive: bool
     drive_type: str = "Disk"               # "NVMe SSD", "SATA SSD", "SSD", "HDD", "Disk"
-    drive_model: str = "Bilinmeyen Sürücü"
-    speed_rating: str = "Standart"         # "Ultra Hızlı (NVMe)", "Hızlı (SSD)", "Standart (HDD)"
+    drive_model: str = "Unknown Drive"
+    speed_rating: str = "Standard (HDD)"   # "Ultra Fast (NVMe)", "Fast (SATA SSD)", "Standard (HDD)"
     is_best_for_models: bool = False
     recommendation_reason: str = ""
 
@@ -52,7 +54,7 @@ class GPUInfo:
     vendor: str  # "NVIDIA", "AMD", "Intel", "Other"
     vram_total_gb: float
     vram_free_gb: float = 0.0
-    driver_version: str = "Bilinmiyor"
+    driver_version: str = "Unknown"
     cuda_available: bool = False
     cuda_compute_capability: str = ""
     is_dedicated: bool = True
@@ -90,8 +92,8 @@ class SystemSpecs:
     primary_disk: Optional[DiskInfo] = None
     gpus: List[GPUInfo] = field(default_factory=list)
     primary_gpu: Optional[GPUInfo] = None
-    hardware_tier: str = "Bilinmiyor"
-    hardware_tier_tr: str = "Bilinmiyor"
+    hardware_tier: str = "Unknown"
+    hardware_tier_tr: str = "Unknown"
     tier_description: str = ""
     total_ai_memory_gb: float = 0.0
 
@@ -100,11 +102,11 @@ class SystemSpecs:
 
 
 class HardwareScanner:
-    """Fast in-process hardware detection for Windows with full multi-disk support."""
+    """Fast in-process hardware detection for Windows with physical drive classification."""
 
     @staticmethod
     def get_cpu_details() -> CPUInfo:
-        cpu_name = platform.processor() or "Bilinmeyen CPU"
+        cpu_name = platform.processor() or "Unknown CPU"
         arch = platform.machine()
         physical_cores = 4
         logical_cores = 4
@@ -176,7 +178,7 @@ class HardwareScanner:
 
     @staticmethod
     def get_all_disks() -> List[DiskInfo]:
-        """Detects all physical and mounted storage drives on the system with NVMe/SSD/HDD media type classification."""
+        """Detects all storage drives with NVMe/SSD/HDD physical classification."""
         disks: List[DiskInfo] = []
         if not psutil:
             return disks
@@ -196,7 +198,7 @@ class HardwareScanner:
             pdisks: Dict[str, Dict[str, Any]] = {}
             for p in wmi_storage.ExecQuery("SELECT DeviceId, FriendlyName, MediaType, BusType FROM MSFT_PhysicalDisk"):
                 pdisks[str(p.DeviceId)] = {
-                    "name": str(getattr(p, "FriendlyName", "Bilinmeyen Disk")),
+                    "name": str(getattr(p, "FriendlyName", "Unknown Drive")),
                     "media_type": int(getattr(p, "MediaType", 0) or 0),
                     "bus_type": int(getattr(p, "BusType", 0) or 0),
                 }
@@ -219,7 +221,6 @@ class HardwareScanner:
                 if not mount or mount.upper() in seen_mounts:
                     continue
 
-                # Skip CD-ROM / virtual / non-fixed drives with no media
                 if "cdrom" in part.opts or part.fstype == "":
                     continue
 
@@ -238,25 +239,24 @@ class HardwareScanner:
 
                     is_sys = bool(mount_upper.startswith(system_drive[:2]))
 
-                    # Resolve media type (NVMe SSD > SATA SSD > HDD)
                     info = drive_media_map.get(mount_upper, {})
-                    raw_name = info.get("name", "Bilinmeyen Sürücü")
+                    raw_name = info.get("name", "Standard Storage Drive")
                     m_type = info.get("media_type", 0)
                     b_type = info.get("bus_type", 0)
 
                     # MediaType: 4=SSD, 3=HDD; BusType: 17=NVMe, 11=SATA
                     if (m_type == 4 and b_type == 17) or "nvme" in raw_name.lower():
                         drive_type = "NVMe SSD"
-                        speed_rating = "Ultra Hızlı (NVMe)"
+                        speed_rating = "Ultra Fast (NVMe)"
                     elif m_type == 4 or "ssd" in raw_name.lower():
                         drive_type = "SATA SSD"
-                        speed_rating = "Hızlı (SSD)"
+                        speed_rating = "Fast (SATA SSD)"
                     elif m_type == 3 or "hdd" in raw_name.lower():
                         drive_type = "HDD"
-                        speed_rating = "Standart (HDD)"
+                        speed_rating = "Standard (HDD)"
                     else:
                         drive_type = "SSD/Disk"
-                        speed_rating = "Standart"
+                        speed_rating = "Standard"
 
                     disks.append(
                         DiskInfo(
@@ -280,16 +280,12 @@ class HardwareScanner:
             # Smart Model Storage Selection: Prioritize NVMe/SSD over HDD when free space is sufficient (>= 20GB)
             if disks:
                 def disk_ai_suitability_score(d: DiskInfo) -> float:
-                    # Type weight
                     type_score = 150.0 if "NVMe" in d.drive_type else (100.0 if "SSD" in d.drive_type else 20.0)
-                    # Capacity weight (e.g. 50GB -> +25, 200GB -> +100)
                     cap_score = min(120.0, d.free_gb * 0.5)
 
-                    # Penalty if space is dangerously low for models (< 15GB)
                     if d.free_gb < 15.0:
-                        return d.free_gb  # low fallback score
+                        return d.free_gb
 
-                    # If an SSD has at least 30GB free, prefer it over a 1TB HDD for 30x faster model load times
                     if "SSD" in d.drive_type and d.free_gb >= 30.0:
                         type_score += 100.0
 
@@ -299,11 +295,11 @@ class HardwareScanner:
                 best_disk.is_best_for_models = True
 
                 if "NVMe" in best_disk.drive_type:
-                    best_disk.recommendation_reason = f"Işık Hızında NVMe SSD ({best_disk.free_gb} GB Boş - Anında Model Yükleme)"
+                    best_disk.recommendation_reason = f"Ultra Fast NVMe SSD ({best_disk.free_gb} GB Free - Instant Model Load)"
                 elif "SSD" in best_disk.drive_type:
-                    best_disk.recommendation_reason = f"Hızlı SSD ({best_disk.free_gb} GB Boş - Akıcı Model Yükleme)"
+                    best_disk.recommendation_reason = f"Fast SATA SSD ({best_disk.free_gb} GB Free - Smooth Model Load)"
                 else:
-                    best_disk.recommendation_reason = f"Geniş Depolama Alanı ({best_disk.free_gb} GB Boş - HDD)"
+                    best_disk.recommendation_reason = f"Large Capacity Storage ({best_disk.free_gb} GB Free - HDD)"
 
         except Exception:
             pass
@@ -337,7 +333,7 @@ class HardwareScanner:
                     major, minor = pynvml.nvmlDeviceGetCudaComputeCapability(handle)
                     cc = f"{major}.{minor}"
                 except Exception:
-                    cc = "Var"
+                    cc = "Available"
 
                 gpus.append(
                     GPUInfo(
@@ -368,7 +364,7 @@ class HardwareScanner:
             items = wmi_obj.ExecQuery("SELECT Name, AdapterRAM, DriverVersion FROM Win32_VideoController")
 
             for item in items:
-                name = getattr(item, "Name", None) or "Bilinmeyen GPU"
+                name = getattr(item, "Name", None) or "Unknown GPU"
                 lower_name = name.lower()
 
                 if any(x in lower_name for x in ["rdp", "virtual", "remote", "vnc", "citrix", "basic display"]):
@@ -379,7 +375,7 @@ class HardwareScanner:
                     raw_ram = (2**32) + raw_ram
 
                 vram_gb = round(float(raw_ram) / (1024**3), 2)
-                driver_ver = str(getattr(item, "DriverVersion", "Bilinmiyor"))
+                driver_ver = str(getattr(item, "DriverVersion", "Unknown"))
 
                 if "nvidia" in lower_name or "geforce" in lower_name or "rtx" in lower_name:
                     vendor = "NVIDIA"
@@ -446,11 +442,9 @@ class HardwareScanner:
             except Exception:
                 pass
 
-        # Scan all drives
         disks = cls.get_all_disks()
         primary_disk = None
         if disks:
-            # Prefer system drive or first drive
             sys_disks = [d for d in disks if d.is_system_drive]
             primary_disk = sys_disks[0] if sys_disks else disks[0]
 
@@ -466,7 +460,7 @@ class HardwareScanner:
             sorted_gpus = sorted(gpus, key=gpu_score, reverse=True)
             primary_gpu = sorted_gpus[0]
 
-        tier, tier_tr, desc, total_ai_mem = cls._evaluate_hardware_tier(
+        tier, tier_desc, total_ai_mem = cls._evaluate_hardware_tier(
             cpu, ram_total, primary_gpu
         )
 
@@ -483,15 +477,15 @@ class HardwareScanner:
             gpus=gpus,
             primary_gpu=primary_gpu,
             hardware_tier=tier,
-            hardware_tier_tr=tier_tr,
-            tier_description=desc,
+            hardware_tier_tr=tier,
+            tier_description=tier_desc,
             total_ai_memory_gb=total_ai_mem,
         )
 
     @staticmethod
     def _evaluate_hardware_tier(
         cpu: CPUInfo, ram_gb: float, gpu: Optional[GPUInfo]
-    ) -> tuple[str, str, str, float]:
+    ) -> tuple[str, str, float]:
         vram = gpu.vram_total_gb if (gpu and gpu.is_dedicated) else 0.0
         is_nvidia = bool(gpu and gpu.vendor == "NVIDIA")
 
@@ -501,34 +495,29 @@ class HardwareScanner:
             total_ai_mem = vram + (ram_gb * 0.65)
 
         if vram >= 24.0 or (is_nvidia and vram >= 20.0):
-            tier = "Tier 5: AI Enthusiast / Workstation"
-            tier_tr = "Canavar AI Istasyonu (24GB+ VRAM)"
-            desc = "En agir 32B ve 70B modelleri bile tam VRAM icinde isik hizinda calistirabilir."
+            tier = "🌟 Monster AI Workstation (24GB+ VRAM)"
+            desc = "Capable of running massive 32B and 70B models at maximum speed entirely in VRAM."
         elif vram >= 12.0 or (is_nvidia and vram >= 10.0):
-            tier = "Tier 4: High-End AI Gaming / Creator"
-            tier_tr = "Ust Duzey AI Donanimi (12-16GB VRAM)"
-            desc = "14B ve 8B modelleri en yuksek kuantizasyonla ultra hizli (60-100+ tok/s) calistirabilir."
+            tier = "🚀 High-End AI Setup (12-16GB VRAM)"
+            desc = "Runs 14B and 8B models at ultra-high speed (60-100+ tok/s) with high quantization levels."
         elif vram >= 7.5 or (is_nvidia and vram >= 6.0):
-            tier = "Tier 3: Mid-Range AI (Sweet Spot)"
-            tier_tr = "Dengeli AI Donanimi (8GB VRAM)"
-            desc = "Llama 3.1 8B, Qwen 2.5 7B gibi endustri standardi modelleri tam GPU destegiyle akici calistirir."
+            tier = "⚡ Balanced AI Setup (8GB VRAM - Sweet Spot)"
+            desc = "Smoothly executes industry-standard 7B and 8B models with full GPU acceleration."
         elif vram >= 4.0 or ram_gb >= 16.0:
-            tier = "Tier 2: Entry-to-Mid AI (Hybrid / Light GPU)"
-            tier_tr = "Baslangic-Orta Seviye (4-6GB GPU / 16GB RAM)"
-            desc = "Llama 3.2 3B, Qwen 2.5 3B modellerini cok hizli; 7B/8B modelleri ise hibrit/GPU+RAM destegiyle calistirir."
+            tier = "⚙️ Entry-to-Mid AI (4-6GB GPU / 16GB RAM)"
+            desc = "Blazing fast for 1B-3B models; runs 7B/8B models in hybrid GPU+RAM offload mode."
         else:
-            tier = "Tier 1: Basic CPU Only"
-            tier_tr = "Temel Seviye (Saf CPU + RAM)"
-            desc = "Kucuk ve optimize edilmis 1B-3B modeller (Llama 3.2 1B/3B, Qwen 2.5 1.5B) CPU uzerinde sorunsuz calisir."
+            tier = "💻 Basic Level (Pure CPU + RAM)"
+            desc = "Optimized for lightweight 1B-3B models running efficiently on CPU AVX2 instructions."
 
-        return tier, tier_tr, desc, round(total_ai_mem, 2)
+        return tier, desc, round(total_ai_mem, 2)
 
 
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     specs = HardwareScanner.scan_system()
-    print("=== DİSKLER ===")
+    print("=== STORAGE DRIVES ===")
     for d in specs.disks:
-        star = " ★ [Model Depolama İçin Önerilen]" if d.is_best_for_models else ""
-        print(f"  - {d.mountpoint} ({d.fstype}): {d.free_gb} GB Boş / {d.total_gb} GB Toplam (%{d.used_percent} Dolu){star}")
+        star = " ★ [Recommended for AI Models]" if d.is_best_for_models else ""
+        print(f"  - {d.mountpoint} [{d.drive_type}] ({d.fstype}): {d.free_gb} GB Free / {d.total_gb} GB Total ({d.used_percent}% Used){star}")

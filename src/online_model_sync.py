@@ -72,14 +72,14 @@ class OnlineModelSync:
 
     @classmethod
     def fetch_latest_models(cls, timeout: int = 7) -> tuple[List[AIModel], str]:
-        """Queries Hugging Face API to find new and trending LLMs, safely handles network drops."""
+        """Queries Hugging Face API to discover new and trending LLMs with network safety."""
         headers = {
-            "User-Agent": "LocalAI-Advisor/1.2.0 (Windows; Hardware Model Advisor)",
+            "User-Agent": "LocalAI-Advisor/1.3.0 (Windows; Hardware Model Advisor)",
             "Accept": "application/json",
         }
 
         discovered_models: List[AIModel] = []
-        sync_status = "Başarılı"
+        sync_status = "Success"
 
         for url in cls.HF_API_URLS:
             try:
@@ -95,23 +95,23 @@ class OnlineModelSync:
                                     if parsed:
                                         discovered_models.append(parsed)
             except urllib.error.URLError as e:
-                sync_status = f"Bağlantı kurulamadı: {getattr(e, 'reason', str(e))}"
+                sync_status = f"Connection error: {getattr(e, 'reason', str(e))}"
                 continue
             except Exception as e:
-                sync_status = f"Ayrıştırma uyarısı: {str(e)}"
+                sync_status = f"Parsing warning: {str(e)}"
                 continue
 
         if not discovered_models:
             cached = cls.load_cached_models()
-            return cached, "İnternet bağlantısı kurulamadı (Kayıtlı çevrimdışı modeller kullanılıyor)"
+            return cached, "Could not reach Hugging Face (Using cached offline database)"
 
-        # Merge discovered with built-ins (built-ins take priority for curated Turkish/metadata)
+        # Merge discovered with built-ins (built-ins take priority for curated metadata)
         merged = cls._merge_with_builtins(discovered_models)
 
         # Save to local cache
         cls._save_to_cache(merged)
 
-        return merged, f"Hugging Face ile senkronize edildi ({len(merged)} model güncel)"
+        return merged, f"Synced with Hugging Face ({len(merged)} models up to date)"
 
     @classmethod
     def _safe_parse_hf_model(cls, item: Dict[str, Any]) -> Optional[AIModel]:
@@ -130,16 +130,14 @@ class OnlineModelSync:
             if any(k in lower_name for k in cls.NON_LLM_KEYWORDS):
                 return None
 
-            # 2. Extract Parameter Size (Support decimals e.g. 1.5B, 3.8B, MoE e.g. 8x7B, 16B MoE)
+            # 2. Extract Parameter Size (Support decimals e.g. 1.5B, 3.8B, MoE e.g. 8x7B)
             params_b = cls._extract_parameter_count(lower_name)
             if params_b <= 0.0 or params_b > 2000.0:
-                # Discard weird unparseable sizes
                 return None
 
             # 3. Classify Model Category
             category = cls._classify_category(lower_name, params_b)
 
-            # Scores based on category & architecture
             if category == ModelCategory.REASONING:
                 reasoning_score = 9
                 coding_score = 8
@@ -161,13 +159,13 @@ class OnlineModelSync:
                 reasoning_score = 8
                 general_score = 9
 
-            # Turkish support estimate
+            # Multilingual score estimate
             if any(x in lower_name for x in ["qwen", "llama-3", "llama3", "deepseek"]):
-                tr_stars = 4
+                multi_stars = 5
             elif any(x in lower_name for x in ["mistral", "gemma", "phi"]):
-                tr_stars = 3
+                multi_stars = 4
             else:
-                tr_stars = 3
+                multi_stars = 3
 
             # 4. Clean display name
             clean_name = raw_name
@@ -188,7 +186,7 @@ class OnlineModelSync:
                     min_vram_gb_8k=round(q4_size + 1.6, 1),
                     min_ram_gb_cpu=round((q4_size * 1.35) + 1.2, 1),
                     quality_score=8,
-                    description="4-bit standart kuantizasyon",
+                    description="Standard 4-bit quantization",
                 ),
                 "Q5_K_M": QuantProfile(
                     "Q5_K_M",
@@ -197,7 +195,7 @@ class OnlineModelSync:
                     min_vram_gb_8k=round(q5_size + 1.8, 1),
                     min_ram_gb_cpu=round((q5_size * 1.35) + 1.3, 1),
                     quality_score=9,
-                    description="5-bit yüksek kaliteli versiyon",
+                    description="High-quality 5-bit quantization",
                 ),
                 "Q8_0": QuantProfile(
                     "Q8_0",
@@ -206,11 +204,10 @@ class OnlineModelSync:
                     min_vram_gb_8k=round(q8_size + 2.2, 1),
                     min_ram_gb_cpu=round((q8_size * 1.4) + 1.5, 1),
                     quality_score=10,
-                    description="8-bit maksimum doğruluk",
+                    description="Maximum fidelity 8-bit quantization",
                 ),
             }
 
-            # 6. Safe Ollama tag generation
             ollama_tag = cls._guess_ollama_tag(lower_name, params_b)
 
             return AIModel(
@@ -219,8 +216,8 @@ class OnlineModelSync:
                 author=author,
                 category=category,
                 parameters_b=params_b,
-                description=f"Hugging Face üzerinde güncel {author} modeli (~{params_b}B parametre).",
-                turkish_support=tr_stars,
+                description=f"Trending model from {author} on Hugging Face (~{params_b}B parameters).",
+                multilingual_score=multi_stars,
                 coding_score=coding_score,
                 reasoning_score=reasoning_score,
                 general_score=general_score,
@@ -230,31 +227,27 @@ class OnlineModelSync:
                 huggingface_repo=repo_id,
                 quant_profiles=quant_profiles,
                 default_quant="Q4_K_M",
-                strengths=["Hugging Face Canlı", "GGUF Uyumlu", f"{params_b}B Parametre"],
+                strengths=["Live Hugging Face", "GGUF Compatible", f"{params_b}B Parameters"],
                 recommended_min_vram=round(q4_size + 0.8, 1),
                 recommended_min_ram=round((q4_size * 1.35) + 1.2, 1),
             )
         except Exception:
-            # Silently skip any malformed entry
             return None
 
     @staticmethod
     def _extract_parameter_count(name: str) -> float:
-        """Extracts parameter size in billions, handling MoE, decimals, and specific models."""
+        """Extracts parameter size in billions, handling MoE, decimals, and special models."""
         try:
-            # 1. MoE patterns (e.g. 8x7b -> active ~13B, total 47B, or 8x22b -> 140B)
             moe_match = re.search(r"(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*b\b", name)
             if moe_match:
                 experts = float(moe_match.group(1))
                 exp_size = float(moe_match.group(2))
                 return round(experts * exp_size * 0.7, 1)
 
-            # 2. Standard decimal parameter regex (e.g., 1.5b, 3.2b, 0.5b, 70.6b, 14b, 32b)
             param_match = re.search(r"(\d+(?:\.\d+)?)\s*b\b", name)
             if param_match:
                 return float(param_match.group(1))
 
-            # 3. Models without explicit 'B' in name
             if "phi-4" in name or "phi4" in name:
                 return 14.0
             if "phi-3.5-mini" in name or "phi-3-mini" in name:
@@ -270,21 +263,18 @@ class OnlineModelSync:
             if "llama-3.3-70" in name or "llama-3-70" in name:
                 return 70.6
 
-            # 4. Standalone integer parameter regex
             standalone_match = re.search(r"[-_](\d+)[-_]", name)
             if standalone_match:
                 val = int(standalone_match.group(1))
                 if val in [1, 2, 3, 7, 8, 9, 11, 12, 14, 16, 24, 27, 32, 34, 70, 72]:
                     return float(val)
 
-            # Fallback to standard 7B
             return 7.0
         except Exception:
             return 7.0
 
     @staticmethod
     def _classify_category(name: str, params_b: float) -> ModelCategory:
-        """Classifies model category safely."""
         if any(x in name for x in ["r1", "reasoning", "thinking", "cot", "phi-4", "o1", "math", "logic"]):
             return ModelCategory.REASONING
         if any(x in name for x in ["coder", "code", "dev", "starcoder", "sql", "wizardcoder"]):
@@ -297,7 +287,6 @@ class OnlineModelSync:
 
     @staticmethod
     def _guess_ollama_tag(name: str, params_b: float) -> str:
-        """Generates a clean, valid Ollama tag string."""
         if "llama-3.2" in name or "llama3.2" in name:
             return f"llama3.2:{int(params_b)}b" if params_b in [1, 3] else "llama3.2"
         if "llama-3.1" in name or "llama3.1" in name:
@@ -319,24 +308,20 @@ class OnlineModelSync:
         if "minicpm-v" in name:
             return "minicpm-v"
 
-        # Fallback sanitize
         clean = re.sub(r"[^a-zA-Z0-9\.\:\-]", "", name.replace("-gguf", ""))
         return clean[:24] if clean else f"model:{int(params_b)}b"
 
     @classmethod
     def _merge_with_builtins(cls, discovered: List[AIModel]) -> List[AIModel]:
-        """Merges built-in curated models with online discovered models, ensuring zero duplicates."""
         merged_dict: Dict[str, AIModel] = {}
         seen_keys = set()
 
-        # 1. Add all built-ins first (curated quality)
         for m in MODEL_CATALOG:
             norm_name = re.sub(r"[^a-zA-Z0-9]", "", m.name.lower())
             merged_dict[m.id] = m
             seen_keys.add(norm_name)
             seen_keys.add(m.huggingface_repo.lower())
 
-        # 2. Add newly discovered models safely
         for d in discovered:
             if not d:
                 continue
@@ -373,7 +358,7 @@ class OnlineModelSync:
             "category": m.category.value,
             "parameters_b": m.parameters_b,
             "description": m.description,
-            "turkish_support": m.turkish_support,
+            "multilingual_score": m.multilingual_score,
             "coding_score": m.coding_score,
             "reasoning_score": m.reasoning_score,
             "general_score": m.general_score,
@@ -426,7 +411,7 @@ class OnlineModelSync:
                 category=category,
                 parameters_b=float(d.get("parameters_b", 7.0)),
                 description=d.get("description", ""),
-                turkish_support=int(d.get("turkish_support", 4)),
+                multilingual_score=int(d.get("multilingual_score") or d.get("turkish_support") or 4),
                 coding_score=int(d.get("coding_score", 8)),
                 reasoning_score=int(d.get("reasoning_score", 8)),
                 general_score=int(d.get("general_score", 8)),
@@ -445,7 +430,7 @@ class OnlineModelSync:
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    print("Hugging Face API test ediliyor...")
+    print("Testing Hugging Face API sync...")
     models, status = OnlineModelSync.fetch_latest_models()
-    print(f"Durum: {status}")
-    print(f"Toplam Model Sayısı: {len(models)}")
+    print(f"Status: {status}")
+    print(f"Total Models Synced: {len(models)}")

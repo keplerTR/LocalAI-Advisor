@@ -1,17 +1,19 @@
 """
 Recommender Engine Module for LocalAI Advisor
-Analyzes system hardware against model database to compute fit scores, memory footprints, inference modes, and speed estimates.
+Calculates hardware-to-model fit scores, evaluates VRAM/RAM constraints,
+predicts inference token/s speeds, and produces categorized recommendations.
 """
 
-from dataclasses import dataclass
-from typing import List, Dict, Any, Optional
-from hardware_scanner import SystemSpecs, GPUInfo
+from dataclasses import dataclass, field
+from typing import List, Optional, Dict, Any
+
+from hardware_scanner import SystemSpecs, GPUInfo, CPUInfo
 from model_database import (
     AIModel,
+    QuantProfile,
     ModelCategory,
     InferenceMode,
-    QuantProfile,
-    get_all_models,
+    MODEL_CATALOG,
 )
 
 
@@ -20,29 +22,36 @@ class ModelRecommendation:
     model: AIModel
     selected_quant: QuantProfile
     inference_mode: InferenceMode
-    fit_score: int                 # 0 to 100
-    estimated_speed_tps: str       # e.g. "45 - 60 tok/sn"
-    speed_numeric: float           # for sorting
+    fit_score: int              # 0 - 100
+    status_label: str           # e.g. "Optimal (100% GPU VRAM)", "Hybrid Offload"
+    status_color: str           # HEX color code
+    badge_label: str            # e.g. "⚡ 100% GPU VRAM"
+    estimated_speed_tps: str    # e.g. "65 - 85 tok/s"
     vram_needed_gb: float
     ram_needed_gb: float
-    status_label: str              # "Kusursuz Uyum", "Çok İyi", "Dengeli", "Sınırda", "Yetersiz Bellek"
-    status_color: str              # Hex color for UI: "#10B981" (green), "#F59E0B" (amber), etc.
-    badge_label: str               # e.g. "%100 GPU", "Hibrit", "CPU"
-    context_comfort: str           # "4k-8k Rahat", "32k+", "Sadece 2k-4k"
-    notes: str
+    context_comfort: str        # e.g. "32k+ Long Context", "4k - 8k Standard"
+    is_top_pick: bool = False
+    rank_category: str = ""     # "⚡ Speed Champion", "⚖️ Sweet Spot", etc.
+    notes: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "model": self.model.to_dict(),
-            "selected_quant": self.selected_quant.quant_name,
+            "selected_quant": {
+                "name": self.selected_quant.quant_name,
+                "file_size_gb": self.selected_quant.file_size_gb,
+            },
             "inference_mode": self.inference_mode.value,
             "fit_score": self.fit_score,
+            "status_label": self.status_label,
+            "status_color": self.status_color,
+            "badge_label": self.badge_label,
             "estimated_speed_tps": self.estimated_speed_tps,
             "vram_needed_gb": self.vram_needed_gb,
             "ram_needed_gb": self.ram_needed_gb,
-            "status_label": self.status_label,
-            "badge_label": self.badge_label,
             "context_comfort": self.context_comfort,
+            "is_top_pick": self.is_top_pick,
+            "rank_category": self.rank_category,
             "notes": self.notes,
         }
 
@@ -50,275 +59,214 @@ class ModelRecommendation:
 @dataclass
 class SystemRecommendationReport:
     specs: SystemSpecs
+    all_recommendations: List[ModelRecommendation]
     speed_champion: Optional[ModelRecommendation] = None
     sweet_spot: Optional[ModelRecommendation] = None
     max_intelligence: Optional[ModelRecommendation] = None
     best_coder: Optional[ModelRecommendation] = None
     best_vision: Optional[ModelRecommendation] = None
-    all_recommendations: List[ModelRecommendation] = None
 
-    def __post_init__(self):
-        if self.all_recommendations is None:
-            self.all_recommendations = []
+    def get_by_category(self, category: ModelCategory) -> List[ModelRecommendation]:
+        return [r for r in self.all_recommendations if r.model.category == category]
 
 
 class RecommenderEngine:
-    """Evaluates and scores models based on hardware specs."""
+    """Calculates hardware-model compatibility, speed, and ranking."""
 
     @classmethod
-    def evaluate_system(cls, specs: SystemSpecs, models: Optional[List[AIModel]] = None) -> SystemRecommendationReport:
-        if models is None:
-            try:
-                from online_model_sync import OnlineModelSync
-                models = OnlineModelSync.load_cached_models()
-            except ImportError:
-                models = get_all_models()
-
-        evaluations: List[ModelRecommendation] = []
-
-        for model in models:
-            rec = cls._evaluate_model(specs, model)
-            if rec:
-                evaluations.append(rec)
-
-        # Sort all recommendations by fit score descending
-        evaluations.sort(key=lambda r: (r.fit_score, r.speed_numeric), reverse=True)
-
-        report = SystemRecommendationReport(specs=specs, all_recommendations=evaluations)
-        cls._pick_featured_recommendations(report)
-        return report
-
-    @classmethod
-    def _evaluate_model(cls, specs: SystemSpecs, model: AIModel) -> Optional[ModelRecommendation]:
-        gpu = specs.primary_gpu
-        vram_total = gpu.vram_total_gb if (gpu and gpu.is_dedicated) else 0.0
-        vram_free = gpu.vram_free_gb if (gpu and gpu.is_dedicated and gpu.vram_free_gb > 0) else vram_total
-        ram_total = specs.ram_total_gb
-        ram_avail = specs.ram_available_gb
+    def evaluate_model(cls, specs: SystemSpecs, model: AIModel) -> ModelRecommendation:
+        gpu: Optional[GPUInfo] = specs.primary_gpu
+        vram = gpu.vram_total_gb if (gpu and gpu.is_dedicated) else 0.0
         is_nvidia = bool(gpu and gpu.vendor == "NVIDIA")
+        total_ram = specs.ram_total_gb
+        avail_ram = specs.ram_available_gb
         has_avx2 = specs.cpu.has_avx2
 
-        # 1. Select optimal quantization based on hardware capacity
-        selected_quant = model.get_quant(model.default_quant)
+        # Select best quantization profile based on hardware
+        preferred_quant_names = ["Q5_K_M", "Q4_K_M", "Q8_0"] if vram >= 12.0 else ["Q4_K_M", "Q5_K_M", "Q8_0"]
+        quant: QuantProfile = model.get_quant(model.default_quant)
+        for q_name in preferred_quant_names:
+            if q_name in model.quant_profiles:
+                candidate = model.quant_profiles[q_name]
+                if vram > 0 and candidate.min_vram_gb_4k <= (vram * 0.95):
+                    quant = candidate
+                    break
+                elif vram == 0 and candidate.min_ram_gb_cpu <= (avail_ram * 0.85):
+                    quant = candidate
+                    break
 
-        # Check if high-tier quant (Q8_0 / Q5_K_M) fits comfortably in VRAM
-        if "Q8_0" in model.quant_profiles and vram_total >= model.quant_profiles["Q8_0"].min_vram_gb_8k + 2.0:
-            selected_quant = model.quant_profiles["Q8_0"]
-        elif "Q5_K_M" in model.quant_profiles and vram_total >= model.quant_profiles["Q5_K_M"].min_vram_gb_8k + 1.0:
-            selected_quant = model.quant_profiles["Q5_K_M"]
-        elif "Q4_K_M" in model.quant_profiles:
-            selected_quant = model.quant_profiles["Q4_K_M"]
+        vram_needed = quant.min_vram_gb_4k
+        ram_needed = quant.min_ram_gb_cpu
+        notes = []
 
-        vram_needed_4k = selected_quant.min_vram_gb_4k
-        vram_needed_8k = selected_quant.min_vram_gb_8k
-        ram_needed_cpu = selected_quant.min_ram_gb_cpu
+        # Inference Mode & Score Calculation
+        if vram > 0 and vram_needed <= (vram * 0.92):
+            mode = InferenceMode.FULL_VRAM
+            badge_label = "⚡ 100% GPU VRAM"
+            status_label = "Perfect Fit (Full VRAM)"
+            status_color = "#10B981"  # Emerald Green
 
-        # 2. Determine Inference Mode & Viability
-        inference_mode: InferenceMode
-        speed_numeric: float = 0.0
-        speed_tps_str: str = ""
-        badge_label: str = ""
-        status_label: str = ""
-        status_color: str = ""
-        context_comfort: str = ""
-        fit_score: int = 50
-        notes: str = ""
-
-        # Case A: Fits completely in VRAM (Fastest)
-        if vram_total >= vram_needed_4k and vram_total > 0:
-            inference_mode = InferenceMode.FULL_VRAM
-            badge_label = "⚡ %100 GPU VRAM"
-
-            # Speed calculation based on GPU class
-            if is_nvidia and vram_total >= 16.0:
-                base_speed = 70.0 / (model.parameters_b ** 0.45)
-            elif is_nvidia and vram_total >= 8.0:
-                base_speed = 55.0 / (model.parameters_b ** 0.45)
-            elif gpu.vendor == "AMD" or gpu.vendor == "Intel":
-                base_speed = 40.0 / (model.parameters_b ** 0.45)
+            base_score = 92
+            remaining_vram = vram - vram_needed
+            if remaining_vram >= 4.0:
+                context_comfort = "32k+ Long Context (Plenty of VRAM)"
+                base_score += 8
+            elif remaining_vram >= 1.5:
+                context_comfort = "8k - 16k Standard Context"
+                base_score += 5
             else:
-                base_speed = 28.0 / (model.parameters_b ** 0.45)
+                context_comfort = "4k - 8k Context Window"
+                base_score += 2
+
+            fit_score = min(100, base_score)
+
+            # Speed estimation
+            if model.parameters_b <= 3.5:
+                speed_str = "80 - 130+ tok/s" if is_nvidia else "60 - 95 tok/s"
+            elif model.parameters_b <= 9.0:
+                speed_str = "45 - 75 tok/s" if is_nvidia else "35 - 55 tok/s"
+            elif model.parameters_b <= 16.0:
+                speed_str = "25 - 45 tok/s" if is_nvidia else "18 - 30 tok/s"
+            elif model.parameters_b <= 35.0:
+                speed_str = "15 - 28 tok/s" if is_nvidia else "10 - 20 tok/s"
+            else:
+                speed_str = "8 - 16 tok/s"
+
+            notes.append("100% of model layers loaded into GPU VRAM for maximum speed.")
+
+        elif vram > 0 and (vram_needed * 0.45) <= vram and ram_needed <= (total_ram * 0.88):
+            mode = InferenceMode.PARTIAL_OFFLOAD
+            badge_label = "⚖️ Hybrid (GPU + RAM)"
+            status_label = "Hybrid Mode (Partial GPU Offload)"
+            status_color = "#3B82F6"  # Royal Blue
+
+            fit_score = 74
+            context_comfort = "4k - 8k Context (Hybrid)"
+            notes.append(f"Model split between {vram:.1f} GB VRAM and System RAM.")
+
+            if model.parameters_b <= 9.0:
+                speed_str = "15 - 28 tok/s"
+            elif model.parameters_b <= 16.0:
+                speed_str = "8 - 16 tok/s"
+            else:
+                speed_str = "4 - 8 tok/s"
+
+        elif ram_needed <= (avail_ram * 0.85) or ram_needed <= (total_ram * 0.80):
+            mode = InferenceMode.CPU_ONLY
+            badge_label = "💻 Pure CPU / AVX2"
+            status_label = "CPU Mode (Optimized)"
+            status_color = "#F59E0B"  # Amber
+
+            fit_score = 62 if has_avx2 else 45
+            context_comfort = "2k - 4k Context (CPU Bound)"
+            notes.append("Running on CPU instructions. Performance depends on RAM speed.")
 
             if model.parameters_b <= 3.5:
-                speed_numeric = base_speed * 1.5
-                speed_tps_str = f"~{int(speed_numeric*0.85)}-{int(speed_numeric*1.15)} tok/sn"
-            elif model.parameters_b <= 9.5:
-                speed_numeric = base_speed
-                speed_tps_str = f"~{int(speed_numeric*0.85)}-{int(speed_numeric*1.15)} tok/sn"
-            else:
-                speed_numeric = base_speed * 0.8
-                speed_tps_str = f"~{int(speed_numeric*0.85)}-{int(speed_numeric*1.15)} tok/sn"
-
-            # Context capacity
-            if vram_total >= vram_needed_8k + 2.0:
-                context_comfort = "32k+ Uzun Bağlam"
-                fit_score = 95
-                status_label = "Mükemmel Uyum"
-                status_color = "#10B981"  # Emerald Green
-                notes = "Ekran kartınız bu modeli tamamen VRAM içine alıp en yüksek hızda çalıştırır."
-            elif vram_total >= vram_needed_4k:
-                context_comfort = "4k - 8k Standart"
-                fit_score = 90
-                status_label = "Tam GPU Desteği"
-                status_color = "#10B981"
-                notes = "Model VRAM'e sığar, akıcı ve anlık yanıt verir."
-
-        # Case B: Hybrid Partial GPU + RAM Offload
-        elif (vram_total + (ram_avail * 0.75)) >= ram_needed_cpu and vram_total >= 2.0:
-            inference_mode = InferenceMode.PARTIAL_OFFLOAD
-            badge_label = "⚖️ Hibrit (GPU + RAM)"
-
-            # Speed is limited by PCIe/RAM bandwidth
-            if is_nvidia:
-                speed_numeric = 18.0 / (model.parameters_b ** 0.4)
-            else:
-                speed_numeric = 13.0 / (model.parameters_b ** 0.4)
-
-            speed_numeric = max(5.0, speed_numeric)
-            speed_tps_str = f"~{int(speed_numeric*0.8)}-{int(speed_numeric*1.2)} tok/sn"
-            context_comfort = "4k - 8k (Hibrit)"
-            fit_score = 75
-            status_label = "Hibrit Çalışır"
-            status_color = "#3B82F6"  # Blue
-            notes = f"Model katmanları VRAM ({vram_total:.1f}GB) ile sistem RAM'i arasında paylaştırılır."
-
-        # Case C: Pure CPU + RAM
-        elif (ram_avail >= ram_needed_cpu * 0.9) or (ram_total >= ram_needed_cpu + 3.0):
-            inference_mode = InferenceMode.CPU_ONLY
-            badge_label = "💻 Saf CPU / AVX2"
-
-            cpu_multiplier = 1.3 if has_avx2 else 0.8
-            cpu_cores = specs.cpu.physical_cores
-            speed_numeric = (8.0 * cpu_multiplier * (cpu_cores / 6.0)) / (model.parameters_b ** 0.5)
-            speed_numeric = max(2.5, min(20.0, speed_numeric))
-            speed_tps_str = f"~{int(speed_numeric*0.8)}-{int(speed_numeric*1.2)} tok/sn"
-
-            if model.parameters_b <= 4.0:
-                context_comfort = "4k - 8k"
-                fit_score = 70
-                status_label = "CPU Uyumlu (Akıcı)"
-                status_color = "#F59E0B"  # Amber
-                notes = "Model küçük olduğu için CPU ve RAM üzerinde rahatlıkla çalışır."
+                speed_str = "18 - 35 tok/s" if has_avx2 else "10 - 18 tok/s"
             elif model.parameters_b <= 9.0:
-                context_comfort = "2k - 4k"
-                fit_score = 55
-                status_label = "CPU'da Yavaş Çalışır"
-                status_color = "#F59E0B"
-                notes = "CPU üzerinde çalışabilir ancak cevap üretimi GPU'ya göre daha yavaştır."
+                speed_str = "6 - 14 tok/s" if has_avx2 else "3 - 7 tok/s"
+            elif model.parameters_b <= 16.0:
+                speed_str = "3 - 7 tok/s"
             else:
-                context_comfort = "Sadece 2k"
-                fit_score = 40
-                status_label = "Ağır Model (Düşük Hız)"
-                status_color = "#EF4444"  # Red
-                notes = "Büyük model CPU üzerinde çok yavaş çalışabilir, daha hafif modeller önerilir."
+                speed_str = "1 - 3 tok/s (Slow)"
 
-        # Case D: Out of Memory (Not enough RAM/VRAM)
         else:
-            inference_mode = InferenceMode.CPU_ONLY
-            badge_label = "⚠️ Yetersiz Bellek"
-            speed_numeric = 1.0
-            speed_tps_str = "< 2 tok/sn"
-            context_comfort = "Yetersiz RAM"
-            fit_score = 15
-            status_label = "Donanım Yetersiz"
-            status_color = "#EF4444"
-            notes = f"Bu modeli çalıştırmak için en az {ram_needed_cpu:.1f} GB RAM veya {vram_needed_4k:.1f} GB VRAM gerekir."
-
-        # Adjust score for Turkish support, reasoning, coding bonuses
-        if model.turkish_support == 5:
-            fit_score = min(100, fit_score + 2)
+            mode = InferenceMode.CPU_ONLY
+            badge_label = "⚠️ Insufficient RAM"
+            status_label = "Out of Memory"
+            status_color = "#EF4444"  # Red
+            fit_score = 25
+            context_comfort = "Low Memory Warning"
+            speed_str = "< 1 tok/s"
+            notes.append("System memory is insufficient for this model.")
 
         return ModelRecommendation(
             model=model,
-            selected_quant=selected_quant,
-            inference_mode=inference_mode,
+            selected_quant=quant,
+            inference_mode=mode,
             fit_score=fit_score,
-            estimated_speed_tps=speed_tps_str,
-            speed_numeric=round(speed_numeric, 1),
-            vram_needed_gb=vram_needed_4k,
-            ram_needed_gb=ram_needed_cpu,
             status_label=status_label,
             status_color=status_color,
             badge_label=badge_label,
+            estimated_speed_tps=speed_str,
+            vram_needed_gb=vram_needed,
+            ram_needed_gb=ram_needed,
             context_comfort=context_comfort,
             notes=notes,
         )
 
     @classmethod
-    def _pick_featured_recommendations(cls, report: SystemRecommendationReport):
-        """Picks the 5 featured recommendation cards."""
-        candidates = [r for r in report.all_recommendations if r.fit_score >= 50]
-        if not candidates:
-            candidates = report.all_recommendations
+    def evaluate_system(
+        cls, specs: SystemSpecs, models: Optional[List[AIModel]] = None
+    ) -> SystemRecommendationReport:
+        model_list = models if models is not None else MODEL_CATALOG
+        evaluated: List[ModelRecommendation] = []
 
-        # 1. Speed Champion: highest speed_numeric with good general score
-        fast_candidates = sorted(
-            [c for c in candidates if c.model.parameters_b <= 4.0 or c.inference_mode == InferenceMode.FULL_VRAM],
-            key=lambda r: (r.speed_numeric, r.fit_score),
-            reverse=True,
+        for m in model_list:
+            rec = cls.evaluate_model(specs, m)
+            evaluated.append(rec)
+
+        evaluated.sort(key=lambda r: (r.fit_score, r.model.parameters_b), reverse=True)
+
+        speed_champ = None
+        sweet_spot = None
+        max_intel = None
+        best_coder = None
+        best_vision = None
+
+        # 1. ⚡ Speed Champion
+        for r in evaluated:
+            if r.model.parameters_b <= 3.5 and r.fit_score >= 80:
+                speed_champ = r
+                speed_champ.is_top_pick = True
+                speed_champ.rank_category = "⚡ Speed Champion"
+                break
+
+        # 2. ⚖️ Sweet Spot
+        for r in evaluated:
+            if 7.0 <= r.model.parameters_b <= 9.5 and r.fit_score >= 85 and r.model.category == ModelCategory.GENERAL:
+                sweet_spot = r
+                sweet_spot.is_top_pick = True
+                sweet_spot.rank_category = "⚖️ Sweet Spot"
+                break
+        if not sweet_spot:
+            for r in evaluated:
+                if 3.0 <= r.model.parameters_b <= 9.5 and r.fit_score >= 70:
+                    sweet_spot = r
+                    sweet_spot.is_top_pick = True
+                    sweet_spot.rank_category = "⚖️ Sweet Spot"
+                    break
+
+        # 3. 🧠 Deep Reasoning
+        for r in evaluated:
+            if r.model.category == ModelCategory.REASONING and r.fit_score >= 70:
+                max_intel = r
+                max_intel.is_top_pick = True
+                max_intel.rank_category = "🧠 Deep Reasoning"
+                break
+
+        # 4. 💻 Coding & Dev
+        for r in evaluated:
+            if r.model.category == ModelCategory.CODING and r.fit_score >= 70:
+                best_coder = r
+                best_coder.is_top_pick = True
+                best_coder.rank_category = "💻 Coding & Dev"
+                break
+
+        # 5. 👁️ Vision
+        for r in evaluated:
+            if r.model.category == ModelCategory.VISION and r.fit_score >= 65:
+                best_vision = r
+                best_vision.is_top_pick = True
+                best_vision.rank_category = "👁️ Vision & Multimodal"
+                break
+
+        return SystemRecommendationReport(
+            specs=specs,
+            all_recommendations=evaluated,
+            speed_champion=speed_champ,
+            sweet_spot=sweet_spot,
+            max_intelligence=max_intel,
+            best_coder=best_coder,
+            best_vision=best_vision,
         )
-        if fast_candidates:
-            report.speed_champion = fast_candidates[0]
-
-        # 2. Sweet Spot / Recommended: optimal balance of intelligence (7B-9B preferably) & high fit score
-        sweet_candidates = sorted(
-            [c for c in candidates if c.fit_score >= 70],
-            key=lambda r: (r.fit_score, r.model.general_score, r.speed_numeric),
-            reverse=True,
-        )
-        if sweet_candidates:
-            # Pick a 7B-9B model if available with good fit, else the highest score
-            mid_sized = [c for c in sweet_candidates if 6.0 <= c.model.parameters_b <= 10.0]
-            report.sweet_spot = mid_sized[0] if mid_sized else sweet_candidates[0]
-
-        # 3. Maximum Intelligence / Reasoning: Highest reasoning score that still runs
-        reasoning_candidates = sorted(
-            [c for c in candidates if c.fit_score >= 50],
-            key=lambda r: (r.model.reasoning_score, r.model.parameters_b, r.fit_score),
-            reverse=True,
-        )
-        if reasoning_candidates:
-            report.max_intelligence = reasoning_candidates[0]
-
-        # 4. Best Coder: Highest coding score
-        coder_candidates = sorted(
-            [c for c in candidates if c.model.category == ModelCategory.CODING and c.fit_score >= 50],
-            key=lambda r: (r.model.coding_score, r.fit_score, r.speed_numeric),
-            reverse=True,
-        )
-        if coder_candidates:
-            report.best_coder = coder_candidates[0]
-
-        # 5. Best Vision:
-        vision_candidates = sorted(
-            [c for c in candidates if c.model.category == ModelCategory.VISION and c.fit_score >= 40],
-            key=lambda r: (r.fit_score, r.speed_numeric),
-            reverse=True,
-        )
-        if vision_candidates:
-            report.best_vision = vision_candidates[0]
-
-
-if __name__ == "__main__":
-    import sys
-    # Fix Turkish UTF-8 console output for testing
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-
-    from hardware_scanner import HardwareScanner
-
-    specs = HardwareScanner.scan_system()
-    report = RecommenderEngine.evaluate_system(specs)
-
-    print("=== SİSTEM MODEL TAVSİYE RAPORU ===")
-    print(f"Cihaz: {specs.cpu.name} | GPU: {specs.primary_gpu.name if specs.primary_gpu else 'Yok'} ({specs.primary_gpu.vram_total_gb if specs.primary_gpu else 0} GB VRAM)")
-    print(f"Tier: {specs.hardware_tier_tr}\n")
-
-    if report.speed_champion:
-        print(f"⚡ IŞIK HIZI: {report.speed_champion.model.name} ({report.speed_champion.badge_label}) -> {report.speed_champion.estimated_speed_tps}")
-    if report.sweet_spot:
-        print(f"⚖️ EN İYİ DENGE: {report.sweet_spot.model.name} ({report.sweet_spot.badge_label}) -> {report.sweet_spot.estimated_speed_tps}")
-    if report.max_intelligence:
-        print(f"🧠 DERİN MANTIK: {report.max_intelligence.model.name} ({report.max_intelligence.badge_label}) -> {report.max_intelligence.estimated_speed_tps}")
-    if report.best_coder:
-        print(f"💻 EN İYİ KODLAMA: {report.best_coder.model.name} ({report.best_coder.badge_label}) -> {report.best_coder.estimated_speed_tps}")
