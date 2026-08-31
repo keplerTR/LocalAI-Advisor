@@ -107,9 +107,15 @@ LocalAI-Advisor/
 │   ├── recommender_engine.py # Compatibility scoring & token speed estimation
 │   ├── online_model_sync.py # Dynamic Hugging Face API sync & JSON cache
 │   └── gui_app.py          # CustomTkinter dark-mode desktop interface
+├── .github/
+│   ├── ISSUE_TEMPLATE/
+│   │   ├── bug_report.md       # Standardized bug reporting template
+│   │   └── feature_request.md  # Feature suggestion template
+│   └── PULL_REQUEST_TEMPLATE.md # PR guidelines and checklist
 ├── build_exe.py            # PyInstaller one-click build automation script
 ├── generate_logo.py        # PIL procedural icon generator
 ├── requirements.txt        # Python package dependencies
+├── CONTRIBUTING.md         # Contribution and coding guidelines
 ├── LICENSE                 # MIT License
 └── README.md               # Project documentation
 ```
@@ -118,12 +124,18 @@ LocalAI-Advisor/
 
 ## 🤝 Contributing
 
-Contributions, issues, and feature requests are welcome!
+Contributions, bug reports, and feature suggestions are always welcome!  
+Please read our **[Contributing Guidelines (CONTRIBUTING.md)](CONTRIBUTING.md)** for detailed instructions on development setup, coding standards, and how to submit a Pull Request.
 
-1. Fork the Project (`git checkout -b feature/AmazingFeature`)
-2. Commit your Changes (`git commit -m 'feat: add amazing feature'`)
-3. Push to the Branch (`git push origin feature/AmazingFeature`)
-4. Open a Pull Request
+> [!NOTE]
+> All Pull Requests are manually reviewed and tested by the maintainer before merging.
+
+---
+
+## 💬 Feedback & Discussions
+
+Have questions, model benchmark results, or hardware compatibility tips to share?  
+Join our community on **[GitHub Discussions](https://github.com/keplerTR/LocalAI-Advisor/discussions)**!
 
 ---
 
