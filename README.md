@@ -8,6 +8,8 @@
 > **Instant hardware diagnostics and live AI model recommendation engine for Windows.**  
 > Automatically detects your CPU instructions (AVX2/AVX-512), GPU VRAM (NVIDIA NVML / AMD / Intel), System RAM, and NVMe/SSD storage volumes to recommend the fastest local LLMs you can run with 1-click Ollama commands.
 
+![LocalAI Advisor Screenshot](assets/screenshot.png)
+
 ---
 
 ## ✨ Key Features
@@ -63,7 +65,7 @@
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/your-username/LocalAI-Advisor.git
+git clone https://github.com/keplerTR/LocalAI-Advisor.git
 cd LocalAI-Advisor
 
 # 2. Create virtual environment
