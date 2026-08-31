@@ -8,7 +8,8 @@
 > **Instant hardware diagnostics and live AI model recommendation engine for Windows.**  
 > Automatically detects your CPU instructions (AVX2/AVX-512), GPU VRAM (NVIDIA NVML / AMD / Intel), System RAM, and NVMe/SSD storage volumes to recommend the fastest local LLMs you can run with 1-click Ollama commands.
 
-![LocalAI Advisor Screenshot](assets/screenshot.png)
+![LocalAI Advisor Screenshot](<img width="1262" height="1040" alt="github" src="https://github.com/user-attachments/assets/2ca556ce-daaf-4cd7-b5a3-6eec1e9f0ada" />
+)
 
 ---
 
