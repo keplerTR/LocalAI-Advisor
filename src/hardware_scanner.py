@@ -58,6 +58,7 @@ class GPUInfo:
     cuda_available: bool = False
     cuda_compute_capability: str = ""
     is_dedicated: bool = True
+    memory_bandwidth_gbps: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -88,10 +89,17 @@ class SystemSpecs:
     ram_total_gb: float
     ram_available_gb: float
     ram_used_percent: float
+    ram_speed_mhz: int = 0
+    ram_channels: int = 2
+    ram_type: str = "DDR4"
+    ram_bandwidth_gbps: float = 0.0
     disks: List[DiskInfo] = field(default_factory=list)
     primary_disk: Optional[DiskInfo] = None
     gpus: List[GPUInfo] = field(default_factory=list)
     primary_gpu: Optional[GPUInfo] = None
+    gpu_count: int = 0
+    total_dedicated_vram_gb: float = 0.0
+    cpu_socket_count: int = 1
     hardware_tier: str = "Unknown"
     hardware_tier_tr: str = "Unknown"
     tier_description: str = ""
@@ -103,6 +111,96 @@ class SystemSpecs:
 
 class HardwareScanner:
     """Fast in-process hardware detection for Windows with physical drive classification."""
+
+    @staticmethod
+    def _lookup_gpu_bandwidth(gpu_name: str, vram_gb: float) -> float:
+        GPU_BANDWIDTH_TABLE = {
+            # NVIDIA RTX 50 series
+            "5090": 1792, "5080": 960, "5070 ti": 896, "5070": 672, "5060 ti": 512, "5060": 384,
+            # NVIDIA RTX 40 series
+            "4090": 1008, "4080 super": 736, "4080": 717, "4070 ti super": 672,
+            "4070 ti": 504, "4070 super": 504, "4070": 504, "4060 ti": 288, "4060": 272,
+            # NVIDIA RTX 30 series
+            "3090 ti": 1008, "3090": 936, "3080 ti": 912, "3080": 760,
+            "3070 ti": 608, "3070": 448, "3060 ti": 448, "3060": 360,
+            # NVIDIA RTX 20 series
+            "2080 ti": 616, "2080 super": 496, "2080": 448, "2070 super": 448, "2070": 448, "2060": 336,
+            # NVIDIA GTX 16 series
+            "1660 ti": 288, "1660 super": 336, "1660": 192,
+            # AMD Radeon RX 7000
+            "7900 xtx": 960, "7900 xt": 800, "7900 gre": 576, "7800 xt": 624, "7700 xt": 432, "7600": 288,
+            # AMD Radeon RX 6000
+            "6950 xt": 576, "6900 xt": 512, "6800 xt": 512, "6800": 512, "6700 xt": 384, "6600 xt": 256,
+            # Intel Arc
+            "a770": 560, "a750": 512, "a580": 384, "a380": 192,
+            # Professional / Data Center
+            "a100": 2039, "h100": 3352, "a6000": 768, "l40": 864, "a40": 696,
+            "rtx 6000 ada": 960, "rtx 5000 ada": 768, "rtx 4000 ada": 360,
+        }
+        name_lower = gpu_name.lower()
+        for key in sorted(GPU_BANDWIDTH_TABLE.keys(), key=len, reverse=True):
+            if key in name_lower:
+                return float(GPU_BANDWIDTH_TABLE[key])
+                
+        if vram_gb >= 24: return 900.0
+        elif vram_gb >= 16: return 600.0
+        elif vram_gb >= 12: return 400.0
+        elif vram_gb >= 8: return 300.0
+        elif vram_gb >= 6: return 200.0
+        else: return 150.0
+
+    @staticmethod
+    def get_ram_details() -> dict:
+        """Detects RAM speed, type, and channel configuration via WMI."""
+        speed = 2400
+        channels = 2
+        ram_type = "DDR4"
+        try:
+            import win32com.client
+            wmi = win32com.client.GetObject(r"winmgmts:\\.\root\cimv2")
+            modules = wmi.ExecQuery("SELECT ConfiguredClockSpeed, SMBIOSMemoryType, MemoryType FROM Win32_PhysicalMemory")
+            
+            stick_count = 0
+            speeds = []
+            types = []
+            
+            for m in modules:
+                stick_count += 1
+                try:
+                    s = int(getattr(m, "ConfiguredClockSpeed", 0) or 0)
+                    if s > 0:
+                        speeds.append(s)
+                except:
+                    pass
+                    
+                smbios_type = getattr(m, "SMBIOSMemoryType", 0)
+                mem_type = getattr(m, "MemoryType", 0)
+                
+                if smbios_type == 34: types.append("DDR5")
+                elif smbios_type == 26: types.append("DDR4")
+                elif smbios_type == 24: types.append("DDR3")
+                elif mem_type == 26: types.append("DDR4")
+                elif mem_type == 24: types.append("DDR3")
+                
+            if speeds:
+                speed = max(speeds)
+            if types:
+                ram_type = max(set(types), key=types.count)
+                
+            if stick_count > 0:
+                channels = min(stick_count, 4)
+                
+        except Exception:
+            pass
+            
+        bw = round((speed * 2 * channels * 8) / 1000, 1)
+        
+        return {
+            "speed_mhz": speed,
+            "channels": channels,
+            "ram_type": ram_type,
+            "bandwidth_gbps": bw
+        }
 
     @staticmethod
     def get_cpu_details() -> CPUInfo:
@@ -417,9 +515,14 @@ class HardwareScanner:
             for wg in wmi_gpus:
                 if wg.vendor != "NVIDIA":
                     combined.append(wg)
-            return combined
-
-        return wmi_gpus
+            gpus = combined
+        else:
+            gpus = wmi_gpus
+            
+        for g in gpus:
+            g.memory_bandwidth_gbps = cls._lookup_gpu_bandwidth(g.name, g.vram_total_gb)
+            
+        return gpus
 
     @classmethod
     def scan_system(cls) -> SystemSpecs:
@@ -442,6 +545,8 @@ class HardwareScanner:
             except Exception:
                 pass
 
+        ram_details = cls.get_ram_details()
+
         disks = cls.get_all_disks()
         primary_disk = None
         if disks:
@@ -451,6 +556,9 @@ class HardwareScanner:
         gpus = cls.get_all_gpus()
 
         primary_gpu = None
+        gpu_count = sum(1 for g in gpus if g.is_dedicated)
+        total_vram_gb = sum(g.vram_total_gb for g in gpus if g.is_dedicated)
+
         if gpus:
             def gpu_score(g: GPUInfo):
                 vendor_prio = 3 if g.vendor == "NVIDIA" else (2 if g.vendor == "AMD" else 1)
@@ -459,9 +567,20 @@ class HardwareScanner:
 
             sorted_gpus = sorted(gpus, key=gpu_score, reverse=True)
             primary_gpu = sorted_gpus[0]
+            if primary_gpu.memory_bandwidth_gbps == 0.0:
+                primary_gpu.memory_bandwidth_gbps = cls._lookup_gpu_bandwidth(primary_gpu.name, primary_gpu.vram_total_gb)
+
+        cpu_sockets = 1
+        try:
+            import win32com.client
+            wmi = win32com.client.GetObject(r"winmgmts:\\.\root\cimv2")
+            procs = wmi.ExecQuery("SELECT Name FROM Win32_Processor")
+            cpu_sockets = max(1, len(procs))
+        except Exception:
+            pass
 
         tier, tier_desc, total_ai_mem = cls._evaluate_hardware_tier(
-            cpu, ram_total, primary_gpu
+            cpu, ram_total, primary_gpu, total_vram_gb
         )
 
         return SystemSpecs(
@@ -472,10 +591,17 @@ class HardwareScanner:
             ram_total_gb=ram_total,
             ram_available_gb=ram_avail,
             ram_used_percent=ram_used_pct,
+            ram_speed_mhz=ram_details.get("speed_mhz", 0),
+            ram_channels=ram_details.get("channels", 2),
+            ram_type=ram_details.get("ram_type", "DDR4"),
+            ram_bandwidth_gbps=ram_details.get("bandwidth_gbps", 0.0),
             disks=disks,
             primary_disk=primary_disk,
             gpus=gpus,
             primary_gpu=primary_gpu,
+            gpu_count=gpu_count,
+            total_dedicated_vram_gb=total_vram_gb,
+            cpu_socket_count=cpu_sockets,
             hardware_tier=tier,
             hardware_tier_tr=tier,
             tier_description=tier_desc,
@@ -484,9 +610,9 @@ class HardwareScanner:
 
     @staticmethod
     def _evaluate_hardware_tier(
-        cpu: CPUInfo, ram_gb: float, gpu: Optional[GPUInfo]
+        cpu: CPUInfo, ram_gb: float, gpu: Optional[GPUInfo], total_dedicated_vram: float = 0.0
     ) -> tuple[str, str, float]:
-        vram = gpu.vram_total_gb if (gpu and gpu.is_dedicated) else 0.0
+        vram = total_dedicated_vram if total_dedicated_vram > 0 else (gpu.vram_total_gb if (gpu and gpu.is_dedicated) else 0.0)
         is_nvidia = bool(gpu and gpu.vendor == "NVIDIA")
 
         if vram >= 6.0:
