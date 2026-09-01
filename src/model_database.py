@@ -55,6 +55,11 @@ class AIModel:
     strengths: List[str] = field(default_factory=list)
     recommended_min_vram: float = 4.0
     recommended_min_ram: float = 8.0
+    release_year: Optional[int] = None
+    is_moe: bool = False
+    active_params_b: Optional[float] = None
+    is_uncensored: bool = False
+    last_modified_iso: Optional[str] = None
 
     # Backwards compatibility alias for Turkish star rating
     @property
@@ -85,8 +90,12 @@ class AIModel:
             "huggingface_repo": self.huggingface_repo,
             "strengths": self.strengths,
             "default_quant": self.default_quant,
+            "release_year": self.release_year,
+            "is_moe": self.is_moe,
+            "active_params_b": self.active_params_b,
+            "is_uncensored": self.is_uncensored,
+            "last_modified_iso": self.last_modified_iso,
         }
-
 
 # Curated catalog of leading open-weights models
 MODEL_CATALOG: List[AIModel] = [
@@ -114,6 +123,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 1.4, 1.9, 2.3, 3.5, 9, "Near-lossless 8-bit quantization"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="llama-3.2-3b",
@@ -139,6 +149,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 3.4, 4.2, 4.8, 6.5, 10, "Maximum quality 8-bit profile"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="qwen-2.5-3b",
@@ -164,6 +175,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 3.4, 4.3, 5.0, 6.8, 10, "Full precision 8-bit"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="deepseek-r1-distill-qwen-1.5b",
@@ -188,6 +200,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 1.9, 2.6, 3.1, 4.5, 10, "High precision 8-bit"),
         },
         default_quant="Q4_K_M",
+        release_year=2025,
     ),
     AIModel(
         id="gemma-2-2b",
@@ -212,6 +225,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 2.8, 3.6, 4.2, 5.5, 10, "8-bit profile"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
 
     # ---------------- 7B - 9B Standard / Sweet Spot (Best Overall) ----------------
@@ -239,6 +253,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.5, 9.6, 11.0, 15.0, 10, "Zero loss for 12GB+ GPUs"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="qwen-2.5-7b",
@@ -264,6 +279,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.1, 9.2, 10.5, 14.5, 10, "Maximum fidelity 8-bit"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="deepseek-r1-distill-qwen-7b",
@@ -289,6 +305,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.1, 9.3, 10.6, 14.5, 10, "Maximum precision 8-bit"),
         },
         default_quant="Q4_K_M",
+        release_year=2025,
     ),
     AIModel(
         id="deepseek-r1-distill-llama-8b",
@@ -314,6 +331,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.5, 9.6, 11.0, 15.0, 10, "8-bit profile"),
         },
         default_quant="Q4_K_M",
+        release_year=2025,
     ),
     AIModel(
         id="qwen-2.5-coder-7b",
@@ -339,6 +357,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.1, 9.2, 10.5, 14.5, 10, "Professional 8-bit"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="gemma-2-9b",
@@ -364,6 +383,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 9.8, 11.2, 12.8, 17.0, 10, "8-bit profile"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
 
     # ---------------- 14B - 32B High-End / Deep Reasoning ----------------
@@ -391,6 +411,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 15.6, 17.2, 19.5, 26.0, 10, "For 24GB VRAM"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="deepseek-r1-distill-qwen-14b",
@@ -416,6 +437,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 15.6, 17.2, 19.5, 26.0, 10, "24GB VRAM profile"),
         },
         default_quant="Q4_K_M",
+        release_year=2025,
     ),
     AIModel(
         id="phi-4-14b",
@@ -441,6 +463,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 15.0, 16.5, 18.8, 25.0, 10, "Full precision 8-bit"),
         },
         default_quant="Q4_K_M",
+        release_year=2025,
     ),
     AIModel(
         id="qwen-2.5-coder-14b",
@@ -466,6 +489,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 15.6, 17.2, 19.5, 26.0, 10, "24GB VRAM profile"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="qwen-2.5-32b",
@@ -490,6 +514,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q5_K_M": QuantProfile("Q5_K_M", 23.0, 25.0, 27.5, 38.0, 9, "High VRAM / RAM required"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="deepseek-r1-distill-qwen-32b",
@@ -514,6 +539,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q5_K_M": QuantProfile("Q5_K_M", 23.0, 25.0, 27.5, 38.0, 9, "Highest reasoning 5-bit"),
         },
         default_quant="Q4_K_M",
+        release_year=2025,
     ),
 
     # ---------------- 70B Enterprise / Workstation ----------------
@@ -540,6 +566,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q5_K_M": QuantProfile("Q5_K_M", 48.0, 52.0, 56.0, 72.0, 9, "5-bit profile"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
 
     # ---------------- Vision & Multimodal ----------------
@@ -566,6 +593,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 12.0, 13.5, 15.2, 20.0, 10, "High resolution 8-bit"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
     AIModel(
         id="minicpm-v-2.6",
@@ -590,6 +618,7 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.8, 9.9, 11.2, 15.0, 10, "High clarity 8-bit"),
         },
         default_quant="Q4_K_M",
+        release_year=2024,
     ),
 ]
 
