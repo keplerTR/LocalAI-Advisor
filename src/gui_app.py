@@ -1,5 +1,5 @@
 """
-Modern Desktop GUI for LocalAI Advisor (v1.3.0 Open-Source Edition)
+Modern Desktop GUI for LocalAI Advisor (v2.0.0 Open-Source Edition)
 Features:
 - Complete English internationalization.
 - Pixel-perfect responsive grid alignment across hardware, storage, and recommendation cards.
@@ -52,7 +52,7 @@ class LocalAIAdvisorApp(ctk.CTk):
         ctk.set_default_color_theme("blue")
 
         # Window Settings
-        self.title("LocalAI Advisor - Windows Hardware Diagnostic & Local AI Model Advisor")
+        self.title("LocalAI Advisor v2.0.0 - Windows Hardware Diagnostic & Local AI Model Advisor")
         self.geometry("1260x880")
         self.minsize(1120, 760)
 
@@ -72,12 +72,14 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.is_scanning: bool = False
         self.is_syncing_online: bool = False
         self.online_status_msg: str = "Built-in Model Catalog"
+        self.last_hf_sync_time: Optional[str] = None
 
         # Search Debounce & Pagination
         self._search_debounce_job = None
         self.catalog_display_limit: int = 25
 
         # Layout Setup
+        self._responsive_cols = 4
         self._create_layout()
 
         # Bind MouseWheel recursively for smooth scrolling across all child widgets
@@ -85,6 +87,8 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         # Initial Non-blocking Scan
         self.after(40, self.perform_system_scan_threaded)
+        self.after(3000, self._check_for_updates)
+        self.after(5000, self._update_sync_age_display)
 
     def _create_layout(self):
         """Builds top-level layout containers with standardized padding and alignment."""
@@ -140,6 +144,7 @@ class LocalAIAdvisorApp(ctk.CTk):
                     pass
 
             canvas.bind("<Configure>", on_canvas_configure)
+            self.main_container.bind("<Configure>", self._on_container_resize)
 
             def on_mousewheel(event):
                 try:
@@ -150,6 +155,19 @@ class LocalAIAdvisorApp(ctk.CTk):
                     pass
 
             self.bind_all("<MouseWheel>", on_mousewheel, add="+")
+
+    def _on_container_resize(self, event):
+        """Dynamically adjusts column count based on window width."""
+        try:
+            width = event.width
+            if width < 900:
+                self._responsive_cols = 2
+            elif width < 1200:
+                self._responsive_cols = 3
+            else:
+                self._responsive_cols = 4
+        except Exception:
+            pass
 
     def _build_header(self):
         """Builds the top header with logo, title, and action buttons."""
@@ -258,7 +276,7 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         self.online_lbl = ctk.CTkLabel(
             self.status_bar,
-            text=f"🌐 {self.online_status_msg} | v1.3.0 Open-Source Edition",
+            text=f"🌐 {self.online_status_msg} | v2.0.0 Open-Source Edition",
             font=ctk.CTkFont(size=11),
             text_color="#64748B",
         )
@@ -283,7 +301,16 @@ class LocalAIAdvisorApp(ctk.CTk):
         def scan_worker():
             try:
                 specs = HardwareScanner.scan_system()
-                models = OnlineModelSync.load_cached_models()
+                # Auto-sync from HF if cache is stale (>30 min) or missing
+                cache_age = OnlineModelSync.get_cache_age_minutes()
+                if cache_age > 30:
+                    try:
+                        models, sync_msg, sync_ts = OnlineModelSync.fetch_latest_models(timeout=8)
+                        self.last_hf_sync_time = sync_ts
+                    except Exception:
+                        models = OnlineModelSync.load_cached_models()
+                else:
+                    models = OnlineModelSync.load_cached_models()
                 report = RecommenderEngine.evaluate_system(specs, models)
                 self.after(0, lambda: self._on_scan_success(specs, report))
             except Exception as e:
@@ -301,7 +328,8 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         def sync_worker():
             try:
-                models, msg = OnlineModelSync.fetch_latest_models(timeout=8)
+                models, msg, sync_timestamp = OnlineModelSync.fetch_latest_models(timeout=8)
+                self.last_hf_sync_time = sync_timestamp
                 if self.specs:
                     report = RecommenderEngine.evaluate_system(self.specs, models)
                 else:
@@ -317,7 +345,7 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.btn_sync_online.configure(state="normal", text="🌐 Sync Hugging Face")
         self.report = report
         self.online_status_msg = f"Hugging Face Live ({count} Models)"
-        self.online_lbl.configure(text=f"🌐 {self.online_status_msg} | v1.3.0 Open-Source Edition")
+        self.online_lbl.configure(text=f"🌐 {self.online_status_msg} | v2.0.0 Open-Source Edition")
         self.status_lbl.configure(text=f"✅ {msg}")
         self._render_featured_section()
         self._render_catalog_section()
@@ -405,6 +433,8 @@ class LocalAIAdvisorApp(ctk.CTk):
         ctk.CTkLabel(gpu_frame, text=f"Dedicated VRAM: {gpu_vram}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#C084FC").pack(anchor="w", padx=14)
         vendor_text = f"Driver: {gpu.driver_version}" if gpu else "Integrated Graphics"
         ctk.CTkLabel(gpu_frame, text=vendor_text, font=ctk.CTkFont(size=11), text_color="#94A3B8").pack(anchor="w", padx=14, pady=(2, 10))
+        if specs.gpu_count > 1:
+            ctk.CTkLabel(gpu_frame, text=f"Multi-GPU: {specs.gpu_count} GPUs ({specs.total_dedicated_vram_gb:.1f} GB Total)", font=ctk.CTkFont(size=11, weight="bold"), text_color="#10B981").pack(anchor="w", padx=14)
 
         # Card 3: RAM
         ram_frame = ctk.CTkFrame(self.hardware_section, fg_color="#151D2E", corner_radius=10, border_width=1, border_color="#26354D")
@@ -412,6 +442,7 @@ class LocalAIAdvisorApp(ctk.CTk):
         self._create_card_header(ram_frame, "⚡ SYSTEM MEMORY (RAM)", "#34D399")
         ctk.CTkLabel(ram_frame, text=f"{specs.ram_total_gb} GB Total", font=ctk.CTkFont(size=13, weight="bold"), text_color="#F8FAFC").pack(anchor="w", padx=14, pady=(2, 2))
         ctk.CTkLabel(ram_frame, text=f"Available Free: {specs.ram_available_gb} GB", font=ctk.CTkFont(size=11, weight="bold"), text_color="#6EE7B7").pack(anchor="w", padx=14)
+        ctk.CTkLabel(ram_frame, text=f"{specs.ram_type} @ {specs.ram_speed_mhz} MHz ({specs.ram_bandwidth_gbps:.1f} GB/s)", font=ctk.CTkFont(size=11), text_color="#94A3B8").pack(anchor="w", padx=14)
         
         progress = ctk.CTkProgressBar(ram_frame, height=6, progress_color="#10B981", fg_color="#1E293B")
         progress.pack(fill="x", padx=14, pady=(6, 10))
@@ -465,13 +496,16 @@ class LocalAIAdvisorApp(ctk.CTk):
         d_grid.pack(fill="x")
         
         cols = max(1, len(self.specs.disks))
+        cols = min(cols, getattr(self, '_responsive_cols', 4))
         d_grid.columnconfigure(list(range(cols)), weight=1, uniform="disk_uniform_col")
 
         for idx, d in enumerate(self.specs.disks):
+            row = idx // cols
+            col = idx % cols
             border_c = "#10B981" if d.is_best_for_models else "#26354D"
             bg_c = "#0E1524"
             d_box = ctk.CTkFrame(d_grid, fg_color=bg_c, corner_radius=8, border_width=1, border_color=border_c)
-            d_box.grid(row=0, column=idx, padx=4, pady=2, sticky="nsew")
+            d_box.grid(row=row, column=col, padx=4, pady=2, sticky="nsew")
 
             top = ctk.CTkFrame(d_box, fg_color="transparent")
             top.pack(fill="x", padx=12, pady=(8, 2))
@@ -570,7 +604,9 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         grid_frame = ctk.CTkFrame(self.featured_section, fg_color="transparent")
         grid_frame.pack(fill="x")
-        grid_frame.columnconfigure((0, 1, 2, 3), weight=1, uniform="aligned_col")
+        
+        cols = getattr(self, '_responsive_cols', 4)
+        grid_frame.columnconfigure(list(range(cols)), weight=1, uniform="aligned_col")
 
         featured_cards_data = [
             ("⚡ ULTRA FAST", self.report.speed_champion, "#0284C7", "#38BDF8", "Zero latency, instantaneous stream"),
@@ -579,11 +615,13 @@ class LocalAIAdvisorApp(ctk.CTk):
             ("💻 CODING & DEV", self.report.best_coder, "#EA580C", "#FB923C", "Advanced code synthesis & bug hunting"),
         ]
 
-        for col, (title, rec, border_col, accent_col, tagline) in enumerate(featured_cards_data):
-            if rec:
-                self._build_featured_card(grid_frame, col, title, rec, border_col, accent_col, tagline)
+        active_cards = [data for data in featured_cards_data if data[1]]
+        for idx, (title, rec, border_col, accent_col, tagline) in enumerate(active_cards):
+            r = idx // cols
+            c = idx % cols
+            self._build_featured_card(grid_frame, r, c, title, rec, border_col, accent_col, tagline)
 
-    def _build_featured_card(self, parent, col: int, title: str, rec: ModelRecommendation, border_col: str, accent_col: str, tagline: str):
+    def _build_featured_card(self, parent, row: int, col: int, title: str, rec: ModelRecommendation, border_col: str, accent_col: str, tagline: str):
         card = ctk.CTkFrame(
             parent,
             fg_color="#151D2E",
@@ -591,7 +629,7 @@ class LocalAIAdvisorApp(ctk.CTk):
             border_width=2,
             border_color=border_col,
         )
-        card.grid(row=0, column=col, padx=4, pady=4, sticky="nsew")
+        card.grid(row=row, column=col, padx=4, pady=4, sticky="nsew")
 
         top_pill = ctk.CTkFrame(card, fg_color=border_col, height=24, corner_radius=6)
         top_pill.pack(fill="x", padx=8, pady=(8, 4))
@@ -708,6 +746,42 @@ class LocalAIAdvisorApp(ctk.CTk):
             )
             btn.pack(side="left", padx=4, pady=4)
 
+        # Filter controls row
+        filter_row = ctk.CTkFrame(self.catalog_section, fg_color="transparent")
+        filter_row.pack(fill="x", padx=0, pady=(4, 8))
+
+        # Uncensored toggle
+        if not hasattr(self, 'show_uncensored_var'):
+            self.show_uncensored_var = ctk.BooleanVar(value=True)  # Show all by default
+        uncensored_switch = ctk.CTkSwitch(
+            filter_row,
+            text="Show Uncensored Models",
+            variable=self.show_uncensored_var,
+            font=ctk.CTkFont(size=11),
+            text_color="#94A3B8",
+            command=self._apply_filters,
+            onvalue=True,
+            offvalue=False,
+        )
+        uncensored_switch.pack(side="left", padx=(0, 20))
+
+        # Date range filter
+        if not hasattr(self, 'date_filter_var'):
+            self.date_filter_var = ctk.StringVar(value="All Time")
+        date_menu = ctk.CTkOptionMenu(
+            filter_row,
+            values=["All Time", "Last 1 Month", "Last 6 Months", "Last 1 Year"],
+            variable=self.date_filter_var,
+            font=ctk.CTkFont(size=11),
+            fg_color="#1E293B",
+            button_color="#334155",
+            button_hover_color="#475569",
+            dropdown_fg_color="#1E293B",
+            width=140,
+            command=lambda _: self._apply_filters(),
+        )
+        date_menu.pack(side="left", padx=4)
+
         self.rows_container = ctk.CTkFrame(self.catalog_section, fg_color="transparent")
         self.rows_container.pack(fill="x")
 
@@ -720,6 +794,10 @@ class LocalAIAdvisorApp(ctk.CTk):
 
     def _execute_search(self):
         self.search_query = self.search_entry.get().strip().lower()
+        self.catalog_display_limit = 25
+        self._populate_model_rows()
+
+    def _apply_filters(self):
         self.catalog_display_limit = 25
         self._populate_model_rows()
 
@@ -748,6 +826,25 @@ class LocalAIAdvisorApp(ctk.CTk):
                 if self.search_query not in combined_text:
                     continue
             filtered.append(rec)
+
+        if hasattr(self, 'show_uncensored_var') and not self.show_uncensored_var.get():
+            filtered = [r for r in filtered if not r.model.is_uncensored]
+
+        if hasattr(self, 'date_filter_var'):
+            date_val = self.date_filter_var.get()
+            if date_val != "All Time":
+                from datetime import datetime, timedelta
+                now = datetime.now()
+                if date_val == "Last 1 Month":
+                    cutoff = now - timedelta(days=30)
+                elif date_val == "Last 6 Months":
+                    cutoff = now - timedelta(days=180)
+                elif date_val == "Last 1 Year":
+                    cutoff = now - timedelta(days=365)
+                else:
+                    cutoff = None
+                if cutoff:
+                    filtered = [r for r in filtered if r.model.last_modified_iso and r.model.last_modified_iso[:10] >= cutoff.strftime('%Y-%m-%d')]
 
         if not filtered:
             no_res = ctk.CTkFrame(self.rows_container, fg_color="#151D2E", corner_radius=10, border_width=1, border_color="#26354D")
@@ -807,9 +904,15 @@ class LocalAIAdvisorApp(ctk.CTk):
         )
         score_badge.pack(side="left", padx=(0, 8))
 
+        display_name = rec.model.name
+        if rec.model.release_year:
+            display_name += f" ({rec.model.release_year})"
+        if rec.model.is_moe:
+            display_name += " [MoE]"
+
         ctk.CTkLabel(
             title_row,
-            text=rec.model.name,
+            text=display_name,
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color="#F8FAFC",
         ).pack(side="left", padx=(0, 8))
@@ -1062,6 +1165,61 @@ class LocalAIAdvisorApp(ctk.CTk):
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(html)
         messagebox.showinfo("Report Exported", f"HTML report successfully exported to:\n{file_path}")
+
+    def _update_sync_age_display(self):
+        """Updates the sync age display in the status bar every 60 seconds."""
+        try:
+            if self.last_hf_sync_time:
+                from datetime import datetime
+                dt = datetime.fromisoformat(self.last_hf_sync_time)
+                elapsed_min = int((datetime.now() - dt).total_seconds() / 60)
+                if elapsed_min < 1:
+                    age_str = "just now"
+                elif elapsed_min < 60:
+                    age_str = f"{elapsed_min} min ago"
+                else:
+                    age_str = f"{elapsed_min // 60}h {elapsed_min % 60}m ago"
+                self.online_lbl.configure(text=f"🌐 Last synced: {age_str} | v2.0.0")
+            else:
+                cache_age = OnlineModelSync.get_cache_age_minutes()
+                if cache_age < float('inf'):
+                    age_min = int(cache_age)
+                    self.online_lbl.configure(text=f"🌐 Cached ({age_min} min old) | v2.0.0")
+        except Exception:
+            pass
+        self.after(60000, self._update_sync_age_display)
+
+    def _check_for_updates(self):
+        """Checks GitHub Releases API for newer versions (non-blocking)."""
+        def check_worker():
+            try:
+                import urllib.request
+                import json
+                url = "https://api.github.com/repos/keplerTR/LocalAI-Advisor/releases/latest"
+                req = urllib.request.Request(url, headers={"User-Agent": "LocalAI-Advisor/2.0.0"})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    data = json.loads(resp.read().decode('utf-8'))
+                    latest_tag = data.get('tag_name', '')
+                    current = 'v2.0.0'
+                    if latest_tag and latest_tag != current and latest_tag > current:
+                        html_url = data.get('html_url', '')
+                        self.after(0, lambda: self._show_update_banner(latest_tag, html_url))
+            except Exception:
+                pass  # Silently fail
+        threading.Thread(target=check_worker, daemon=True).start()
+
+    def _show_update_banner(self, version, url):
+        """Shows a subtle update available banner."""
+        banner = ctk.CTkFrame(self.main_container, fg_color="#1E3A5F", corner_radius=8, border_width=1, border_color="#3B82F6")
+        banner.pack(fill="x", padx=24, pady=(8, 0), before=self.hardware_section)
+        inner = ctk.CTkFrame(banner, fg_color="transparent")
+        inner.pack(fill="x", padx=16, pady=8)
+        ctk.CTkLabel(inner, text=f"🔔 New version {version} available!", 
+                     font=ctk.CTkFont(size=12, weight="bold"), text_color="#38BDF8").pack(side="left")
+        ctk.CTkButton(inner, text="Download", width=80, height=28,
+                      fg_color="#2563EB", hover_color="#1D4ED8",
+                      font=ctk.CTkFont(size=11),
+                      command=lambda: webbrowser.open(url)).pack(side="right")
 
 
 def launch_gui():
