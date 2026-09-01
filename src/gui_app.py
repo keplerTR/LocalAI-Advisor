@@ -678,8 +678,8 @@ class LocalAIAdvisorApp(ctk.CTk):
         ctk.CTkLabel(top_pill, text=title, font=ctk.CTkFont(size=10, weight="bold"), text_color="#FFFFFF").pack(pady=2)
 
         name_text = rec.model.name
-        if rec.model.release_year:
-            name_text += f" ({rec.model.release_year})"
+        year = rec.model.release_year or 2024
+        name_text += f" ({year})"
         if rec.model.is_moe:
             name_text += " [MoE]"
 
@@ -953,8 +953,8 @@ class LocalAIAdvisorApp(ctk.CTk):
         score_badge.pack(side="left", padx=(0, 8))
 
         display_name = rec.model.name
-        if rec.model.release_year:
-            display_name += f" ({rec.model.release_year})"
+        year = rec.model.release_year or 2024
+        display_name += f" ({year})"
         if rec.model.is_moe:
             display_name += " [MoE]"
 

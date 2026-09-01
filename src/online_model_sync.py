@@ -193,16 +193,10 @@ class OnlineModelSync:
             else:
                 multi_stars = 3
 
-            # Extract release year from HF API
+            # Extract or infer release year (guaranteed valid integer year)
             last_modified = item.get('lastModified', '') or item.get('last_modified', '')
-            release_year = None
-            last_modified_iso = None
-            if last_modified:
-                try:
-                    last_modified_iso = last_modified
-                    release_year = int(last_modified[:4])  # Extract year from ISO date
-                except (ValueError, IndexError):
-                    pass
+            last_modified_iso = str(last_modified) if last_modified else None
+            release_year = cls._infer_release_year(raw_name, repo_id, last_modified_iso)
 
             UNCENSORED_KEYWORDS = ["uncensored", "abliterated", "unfiltered", "raw", "nsfw", "unleashed"]
             lower_repo = repo_id.lower()
@@ -301,6 +295,36 @@ class OnlineModelSync:
             )
         except Exception:
             return None
+
+    @staticmethod
+    def _infer_release_year(name: str, repo_id: str = "", last_modified: Optional[str] = None) -> int:
+        """Determines release year from API timestamp, model name, or family heuristics. Always returns a valid int."""
+        # 1. Try ISO date from API
+        if last_modified and len(str(last_modified)) >= 4:
+            try:
+                yr = int(str(last_modified)[:4])
+                if 2020 <= yr <= 2030:
+                    return yr
+            except (ValueError, TypeError):
+                pass
+
+        combined = f"{name} {repo_id}".lower()
+
+        # 2. Check for explicit 4-digit years in name (2023 - 2026)
+        yr_match = re.search(r'\b(202[3-6])\b', combined)
+        if yr_match:
+            return int(yr_match.group(1))
+
+        # 3. Model family heuristics
+        if any(x in combined for x in ["deepseek-r1", "deepseek r1", "deepseek-v3", "deepseek v3", "r1-distill", "phi-4", "qwen3", "qwen-3", "smollm2", "gemma-3", "o1-"]):
+            return 2025
+        elif any(x in combined for x in ["llama-3.3", "llama-3.2", "llama-3.1", "llama 3.3", "llama 3.2", "llama 3.1", "llama-3", "llama 3", "qwen-2.5", "qwen 2.5", "qwen2.5", "gemma-2", "gemma 2", "phi-3.5", "phi 3.5", "phi-3", "phi 3", "mistral-nemo", "minicpm-v", "command-r", "nemotron", "starcoder2", "exaone"]):
+            return 2024
+        elif any(x in combined for x in ["llama-2", "llama 2", "mistral-7b", "mistral 7b", "zephyr", "vicuna", "yi-34b", "yi-6b", "solar-10.7b"]):
+            return 2023
+
+        # 4. Default fallback: 2024 for modern open-weights catalog
+        return 2024
 
     @staticmethod
     def _extract_parameter_count(name: str) -> float:
@@ -497,7 +521,7 @@ class OnlineModelSync:
                 quant_profiles=quants,
                 default_quant=d.get("default_quant", "Q4_K_M"),
                 strengths=d.get("strengths", []),
-                release_year=d.get("release_year"),
+                release_year=int(d.get("release_year") or cls._infer_release_year(d.get("name", ""), d.get("huggingface_repo", ""))),
                 is_moe=d.get("is_moe", False),
                 active_params_b=d.get("active_params_b"),
                 is_uncensored=d.get("is_uncensored", False),
