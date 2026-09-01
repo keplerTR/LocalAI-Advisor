@@ -78,8 +78,12 @@ class LocalAIAdvisorApp(ctk.CTk):
         self._search_debounce_job = None
         self.catalog_display_limit: int = 25
 
-        # Layout Setup
+        # Layout State
         self._responsive_cols = 4
+        self._responsive_padx = 24
+        self._resize_job = None
+
+        # Layout Setup
         self._create_layout()
 
         # Bind MouseWheel recursively for smooth scrolling across all child widgets
@@ -90,11 +94,27 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.after(3000, self._check_for_updates)
         self.after(5000, self._update_sync_age_display)
 
+    def _calc_responsive_pad(self) -> int:
+        """Calculates centered horizontal padding for wide / full-screen displays."""
+        try:
+            w = self.winfo_width()
+            if w <= 1:
+                w = 1260
+            max_content_w = 1440
+            if w > max_content_w + 48:
+                return int((w - max_content_w) / 2)
+            return max(20, int(w * 0.02))
+        except Exception:
+            return 24
+
     def _create_layout(self):
         """Builds top-level layout containers with standardized padding and alignment."""
         # Top Header Bar
         self.header_frame = ctk.CTkFrame(self, height=72, corner_radius=0, fg_color="#111827")
         self.header_frame.pack(fill="x", side="top")
+        
+        self.header_inner = ctk.CTkFrame(self.header_frame, fg_color="transparent")
+        self.header_inner.pack(fill="x", padx=self._calc_responsive_pad())
         self._build_header()
 
         # Main Scrollable Body
@@ -133,6 +153,8 @@ class LocalAIAdvisorApp(ctk.CTk):
 
     def _setup_smooth_scrolling(self):
         """Configures strict clipping, scrollregion recalculation, and smooth mousewheel handling."""
+        self.bind("<Configure>", self._on_window_configure)
+
         if hasattr(self.main_container, "_parent_canvas"):
             canvas = self.main_container._parent_canvas
 
@@ -144,7 +166,6 @@ class LocalAIAdvisorApp(ctk.CTk):
                     pass
 
             canvas.bind("<Configure>", on_canvas_configure)
-            self.main_container.bind("<Configure>", self._on_container_resize)
 
             def on_mousewheel(event):
                 try:
@@ -156,23 +177,40 @@ class LocalAIAdvisorApp(ctk.CTk):
 
             self.bind_all("<MouseWheel>", on_mousewheel, add="+")
 
-    def _on_container_resize(self, event):
-        """Dynamically adjusts column count based on window width."""
+    def _on_window_configure(self, event):
+        """Debounced responsive layout adjustment on window resize / maximize."""
+        if event.widget == self:
+            if self._resize_job:
+                self.after_cancel(self._resize_job)
+            self._resize_job = self.after(100, self._apply_responsive_layout)
+
+    def _apply_responsive_layout(self):
+        """Applies centered margins and responsive column updates across all sections."""
         try:
-            width = event.width
-            if width < 900:
-                self._responsive_cols = 2
-            elif width < 1200:
-                self._responsive_cols = 3
-            else:
-                self._responsive_cols = 4
+            pad_x = self._calc_responsive_pad()
+            self._responsive_padx = pad_x
+
+            # Update header inner padding
+            if hasattr(self, 'header_inner'):
+                self.header_inner.pack_configure(padx=pad_x)
+
+            if not self.specs or not self.report:
+                return
+
+            # Update section horizontal margins to stay centered
+            self.hardware_section.pack_configure(padx=pad_x)
+            self.disks_section.pack_configure(padx=pad_x)
+            self.tier_banner.pack_configure(padx=pad_x)
+            self.featured_section.pack_configure(padx=pad_x)
+            self.catalog_section.pack_configure(padx=pad_x)
+            self._sync_scroll_bounds()
         except Exception:
             pass
 
     def _build_header(self):
         """Builds the top header with logo, title, and action buttons."""
-        title_box = ctk.CTkFrame(self.header_frame, fg_color="transparent")
-        title_box.pack(side="left", padx=20, pady=10)
+        title_box = ctk.CTkFrame(self.header_inner, fg_color="transparent")
+        title_box.pack(side="left", pady=10)
 
         # Logo Image
         logo_path = get_asset_path("logo.png")
@@ -207,8 +245,8 @@ class LocalAIAdvisorApp(ctk.CTk):
         sub_lbl.pack(anchor="w")
 
         # Action Buttons
-        btn_box = ctk.CTkFrame(self.header_frame, fg_color="transparent")
-        btn_box.pack(side="right", padx=20, pady=12)
+        btn_box = ctk.CTkFrame(self.header_inner, fg_color="transparent")
+        btn_box.pack(side="right", pady=12)
 
         # Online Sync Button
         self.btn_sync_online = ctk.CTkButton(
@@ -290,7 +328,8 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.btn_rescan.configure(state="disabled", text="⏳ Scanning...")
         self.status_lbl.configure(text="⏳ Scanning CPU, GPU, RAM, and Storage Drives...")
 
-        self.loading_frame.pack(fill="x", padx=24, pady=30)
+        pad_x = self._calc_responsive_pad()
+        self.loading_frame.pack(fill="x", padx=pad_x, pady=30)
         self.hardware_section.pack_forget()
         self.disks_section.pack_forget()
         self.tier_banner.pack_forget()
@@ -362,12 +401,15 @@ class LocalAIAdvisorApp(ctk.CTk):
         self.is_scanning = False
         self.btn_rescan.configure(state="normal", text="🔄 Scan Hardware")
 
+        pad_x = self._calc_responsive_pad()
+        self._responsive_padx = pad_x
+
         self.loading_frame.pack_forget()
-        self.hardware_section.pack(fill="x", padx=24, pady=(16, 8))
-        self.disks_section.pack(fill="x", padx=24, pady=(0, 12))
-        self.tier_banner.pack(fill="x", padx=24, pady=(0, 14))
-        self.featured_section.pack(fill="x", padx=24, pady=(0, 14))
-        self.catalog_section.pack(fill="x", padx=24, pady=(0, 24))
+        self.hardware_section.pack(fill="x", padx=pad_x, pady=(16, 8))
+        self.disks_section.pack(fill="x", padx=pad_x, pady=(0, 12))
+        self.tier_banner.pack(fill="x", padx=pad_x, pady=(0, 14))
+        self.featured_section.pack(fill="x", padx=pad_x, pady=(0, 14))
+        self.catalog_section.pack(fill="x", padx=pad_x, pady=(0, 24))
 
         self._render_all()
         self.status_lbl.configure(text=f"✅ Hardware scan complete. {len(self.specs.disks)} drives and {len(self.report.all_recommendations)} models analyzed.")
@@ -415,7 +457,7 @@ class LocalAIAdvisorApp(ctk.CTk):
         cpu_frame = ctk.CTkFrame(self.hardware_section, fg_color="#151D2E", corner_radius=10, border_width=1, border_color="#26354D")
         cpu_frame.grid(row=0, column=0, padx=4, pady=4, sticky="nsew")
         self._create_card_header(cpu_frame, "💻 PROCESSOR (CPU)", "#38BDF8")
-        ctk.CTkLabel(cpu_frame, text=specs.cpu.name, font=ctk.CTkFont(size=12, weight="bold"), wraplength=220, text_color="#F8FAFC", justify="left").pack(anchor="w", padx=14, pady=(2, 4))
+        ctk.CTkLabel(cpu_frame, text=specs.cpu.name, font=ctk.CTkFont(size=12, weight="bold"), wraplength=320, text_color="#F8FAFC", justify="left").pack(anchor="w", padx=14, pady=(2, 4))
         
         avx_text = "AVX2 Support: Enabled ✅" if specs.cpu.has_avx2 else "AVX2 Support: None ⚠️"
         avx_color = "#10B981" if specs.cpu.has_avx2 else "#F59E0B"
@@ -429,12 +471,12 @@ class LocalAIAdvisorApp(ctk.CTk):
         
         gpu_name = gpu.name if gpu else "No Dedicated GPU Found"
         gpu_vram = f"{gpu.vram_total_gb} GB VRAM" if gpu else "0 GB (Shared)"
-        ctk.CTkLabel(gpu_frame, text=gpu_name, font=ctk.CTkFont(size=12, weight="bold"), wraplength=220, text_color="#F8FAFC", justify="left").pack(anchor="w", padx=14, pady=(2, 4))
+        ctk.CTkLabel(gpu_frame, text=gpu_name, font=ctk.CTkFont(size=12, weight="bold"), wraplength=320, text_color="#F8FAFC", justify="left").pack(anchor="w", padx=14, pady=(2, 4))
         ctk.CTkLabel(gpu_frame, text=f"Dedicated VRAM: {gpu_vram}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#C084FC").pack(anchor="w", padx=14)
         vendor_text = f"Driver: {gpu.driver_version}" if gpu else "Integrated Graphics"
-        ctk.CTkLabel(gpu_frame, text=vendor_text, font=ctk.CTkFont(size=11), text_color="#94A3B8").pack(anchor="w", padx=14, pady=(2, 10))
+        ctk.CTkLabel(gpu_frame, text=vendor_text, font=ctk.CTkFont(size=11), text_color="#94A3B8").pack(anchor="w", padx=14, pady=(2, 4))
         if specs.gpu_count > 1:
-            ctk.CTkLabel(gpu_frame, text=f"Multi-GPU: {specs.gpu_count} GPUs ({specs.total_dedicated_vram_gb:.1f} GB Total)", font=ctk.CTkFont(size=11, weight="bold"), text_color="#10B981").pack(anchor="w", padx=14)
+            ctk.CTkLabel(gpu_frame, text=f"Multi-GPU: {specs.gpu_count} GPUs ({specs.total_dedicated_vram_gb:.1f} GB Total)", font=ctk.CTkFont(size=11, weight="bold"), text_color="#10B981").pack(anchor="w", padx=14, pady=(0, 6))
 
         # Card 3: RAM
         ram_frame = ctk.CTkFrame(self.hardware_section, fg_color="#151D2E", corner_radius=10, border_width=1, border_color="#26354D")
@@ -486,7 +528,7 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         ctk.CTkLabel(
             hdr_row,
-            text=f"{len(self.specs.disks)} Storage Volumes Detected",
+            text=f"{len(self.specs.disks)} Storage Volume{'s' if len(self.specs.disks) > 1 else ''} Detected",
             font=ctk.CTkFont(size=11),
             text_color="#94A3B8",
         ).pack(side="right")
@@ -495,8 +537,8 @@ class LocalAIAdvisorApp(ctk.CTk):
         d_grid = ctk.CTkFrame(content, fg_color="transparent")
         d_grid.pack(fill="x")
         
-        cols = max(1, len(self.specs.disks))
-        cols = min(cols, getattr(self, '_responsive_cols', 4))
+        disk_count = len(self.specs.disks)
+        cols = min(disk_count, 4) if disk_count > 0 else 1
         d_grid.columnconfigure(list(range(cols)), weight=1, uniform="disk_uniform_col")
 
         for idx, d in enumerate(self.specs.disks):
@@ -505,7 +547,7 @@ class LocalAIAdvisorApp(ctk.CTk):
             border_c = "#10B981" if d.is_best_for_models else "#26354D"
             bg_c = "#0E1524"
             d_box = ctk.CTkFrame(d_grid, fg_color=bg_c, corner_radius=8, border_width=1, border_color=border_c)
-            d_box.grid(row=row, column=col, padx=4, pady=2, sticky="nsew")
+            d_box.grid(row=row, column=col, padx=4, pady=4, sticky="nsew")
 
             top = ctk.CTkFrame(d_box, fg_color="transparent")
             top.pack(fill="x", padx=12, pady=(8, 2))
@@ -579,7 +621,7 @@ class LocalAIAdvisorApp(ctk.CTk):
         desc_lbl.pack(anchor="w", pady=(4, 0))
 
     def _render_featured_section(self):
-        """Renders 4 top recommendation cards with pixel-perfect 4-column alignment."""
+        """Renders top recommendation cards with pixel-perfect 4-column alignment."""
         for widget in self.featured_section.winfo_children():
             widget.destroy()
         self.featured_section.update_idletasks()
@@ -596,7 +638,7 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         sub = ctk.CTkLabel(
             hdr,
-            text="Tailored to your GPU VRAM and CPU instruction set",
+            text="Tailored to your GPU VRAM, Memory Bandwidth, and CPU Architecture",
             font=ctk.CTkFont(size=11),
             text_color="#94A3B8",
         )
@@ -604,9 +646,6 @@ class LocalAIAdvisorApp(ctk.CTk):
 
         grid_frame = ctk.CTkFrame(self.featured_section, fg_color="transparent")
         grid_frame.pack(fill="x")
-        
-        cols = getattr(self, '_responsive_cols', 4)
-        grid_frame.columnconfigure(list(range(cols)), weight=1, uniform="aligned_col")
 
         featured_cards_data = [
             ("⚡ ULTRA FAST", self.report.speed_champion, "#0284C7", "#38BDF8", "Zero latency, instantaneous stream"),
@@ -616,6 +655,9 @@ class LocalAIAdvisorApp(ctk.CTk):
         ]
 
         active_cards = [data for data in featured_cards_data if data[1]]
+        cols = min(len(active_cards), 4) if active_cards else 1
+        grid_frame.columnconfigure(list(range(cols)), weight=1, uniform="aligned_col")
+
         for idx, (title, rec, border_col, accent_col, tagline) in enumerate(active_cards):
             r = idx // cols
             c = idx % cols
@@ -635,12 +677,18 @@ class LocalAIAdvisorApp(ctk.CTk):
         top_pill.pack(fill="x", padx=8, pady=(8, 4))
         ctk.CTkLabel(top_pill, text=title, font=ctk.CTkFont(size=10, weight="bold"), text_color="#FFFFFF").pack(pady=2)
 
+        name_text = rec.model.name
+        if rec.model.release_year:
+            name_text += f" ({rec.model.release_year})"
+        if rec.model.is_moe:
+            name_text += " [MoE]"
+
         ctk.CTkLabel(
             card,
-            text=rec.model.name,
+            text=name_text,
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color="#F8FAFC",
-            wraplength=210,
+            wraplength=340,
         ).pack(anchor="w", padx=10, pady=(4, 1))
 
         ctk.CTkLabel(
@@ -655,7 +703,7 @@ class LocalAIAdvisorApp(ctk.CTk):
             text=tagline,
             font=ctk.CTkFont(size=10, slant="italic"),
             text_color="#CBD5E1",
-            wraplength=210,
+            wraplength=340,
             justify="left",
         ).pack(anchor="w", padx=10, pady=(2, 6))
 
@@ -940,7 +988,7 @@ class LocalAIAdvisorApp(ctk.CTk):
             font=ctk.CTkFont(size=11),
             text_color="#CBD5E1",
             justify="left",
-            wraplength=640,
+            wraplength=1050,
         ).pack(anchor="w", pady=(2, 2))
 
         tags_row = ctk.CTkFrame(left_box, fg_color="transparent")
