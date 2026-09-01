@@ -24,6 +24,8 @@ def build_executable():
         print(">> Generating application icons...")
         subprocess.run([sys.executable, os.path.join(PROJECT_DIR, "generate_logo.py")], check=True)
 
+    VERSION_FILE = os.path.join(PROJECT_DIR, "version_info.txt")
+
     cmd = [
         sys.executable,
         "-m",
@@ -32,10 +34,13 @@ def build_executable():
         "--clean",
         "--onefile",
         "--windowed",
+        "--noupx",
         "--name",
         "LocalAI-Advisor",
         "--icon",
         ICON_ICO,
+        "--version-file",
+        VERSION_FILE,
         "--add-data",
         f"{ASSETS_DIR};assets",
         "--paths",
@@ -56,8 +61,6 @@ def build_executable():
         "PIL",
         "--hidden-import",
         "darkdetect",
-        "--hidden-import",
-        "ctypes",
         MAIN_PY,
     ]
 

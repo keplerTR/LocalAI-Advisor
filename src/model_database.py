@@ -55,11 +55,15 @@ class AIModel:
     strengths: List[str] = field(default_factory=list)
     recommended_min_vram: float = 4.0
     recommended_min_ram: float = 8.0
-    release_year: Optional[int] = None
+    release_year: Optional[int] = 2024
     is_moe: bool = False
     active_params_b: Optional[float] = None
     is_uncensored: bool = False
     last_modified_iso: Optional[str] = None
+    created_at_iso: Optional[str] = None
+    downloads: int = 0
+    likes: int = 0
+    tags: List[str] = field(default_factory=list)
 
     # Backwards compatibility alias for Turkish star rating
     @property
@@ -95,6 +99,10 @@ class AIModel:
             "active_params_b": self.active_params_b,
             "is_uncensored": self.is_uncensored,
             "last_modified_iso": self.last_modified_iso,
+            "created_at_iso": self.created_at_iso,
+            "downloads": self.downloads,
+            "likes": self.likes,
+            "tags": self.tags,
         }
 
 # Curated catalog of leading open-weights models
@@ -123,6 +131,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 1.4, 1.9, 2.3, 3.5, 9, "Near-lossless 8-bit quantization"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-09-25T14:00:00.000Z",
+        downloads=850000,
+        likes=1200,
         release_year=2024,
     ),
     AIModel(
@@ -149,6 +160,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 3.4, 4.2, 4.8, 6.5, 10, "Maximum quality 8-bit profile"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-09-25T14:00:00.000Z",
+        downloads=1450000,
+        likes=2100,
         release_year=2024,
     ),
     AIModel(
@@ -175,6 +189,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 3.4, 4.3, 5.0, 6.8, 10, "Full precision 8-bit"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-09-19T10:00:00.000Z",
+        downloads=920000,
+        likes=1400,
         release_year=2024,
     ),
     AIModel(
@@ -200,6 +217,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 1.9, 2.6, 3.1, 4.5, 10, "High precision 8-bit"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2025-01-20T08:00:00.000Z",
+        downloads=2100000,
+        likes=3400,
         release_year=2025,
     ),
     AIModel(
@@ -225,6 +245,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 2.8, 3.6, 4.2, 5.5, 10, "8-bit profile"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-06-27T12:00:00.000Z",
+        downloads=1100000,
+        likes=1600,
         release_year=2024,
     ),
 
@@ -253,6 +276,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.5, 9.6, 11.0, 15.0, 10, "Zero loss for 12GB+ GPUs"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-07-23T15:00:00.000Z",
+        downloads=4500000,
+        likes=5800,
         release_year=2024,
     ),
     AIModel(
@@ -279,6 +305,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.1, 9.2, 10.5, 14.5, 10, "Maximum fidelity 8-bit"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-09-19T10:00:00.000Z",
+        downloads=3200000,
+        likes=4900,
         release_year=2024,
     ),
     AIModel(
@@ -305,6 +334,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.1, 9.3, 10.6, 14.5, 10, "Maximum precision 8-bit"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2025-01-20T08:00:00.000Z",
+        downloads=3900000,
+        likes=5200,
         release_year=2025,
     ),
     AIModel(
@@ -331,6 +363,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.5, 9.6, 11.0, 15.0, 10, "8-bit profile"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2025-01-20T08:00:00.000Z",
+        downloads=2800000,
+        likes=4100,
         release_year=2025,
     ),
     AIModel(
@@ -357,6 +392,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.1, 9.2, 10.5, 14.5, 10, "Professional 8-bit"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-11-12T11:00:00.000Z",
+        downloads=2400000,
+        likes=3600,
         release_year=2024,
     ),
     AIModel(
@@ -383,6 +421,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 9.8, 11.2, 12.8, 17.0, 10, "8-bit profile"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-06-27T12:00:00.000Z",
+        downloads=1800000,
+        likes=2900,
         release_year=2024,
     ),
 
@@ -411,6 +452,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 15.6, 17.2, 19.5, 26.0, 10, "For 24GB VRAM"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-09-19T10:00:00.000Z",
+        downloads=2600000,
+        likes=3800,
         release_year=2024,
     ),
     AIModel(
@@ -437,6 +481,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 15.6, 17.2, 19.5, 26.0, 10, "24GB VRAM profile"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2025-01-20T08:00:00.000Z",
+        downloads=3100000,
+        likes=4700,
         release_year=2025,
     ),
     AIModel(
@@ -463,6 +510,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 15.0, 16.5, 18.8, 25.0, 10, "Full precision 8-bit"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2025-01-10T16:00:00.000Z",
+        downloads=1600000,
+        likes=2700,
         release_year=2025,
     ),
     AIModel(
@@ -489,6 +539,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 15.6, 17.2, 19.5, 26.0, 10, "24GB VRAM profile"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-11-12T11:00:00.000Z",
+        downloads=2100000,
+        likes=3300,
         release_year=2024,
     ),
     AIModel(
@@ -514,6 +567,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q5_K_M": QuantProfile("Q5_K_M", 23.0, 25.0, 27.5, 38.0, 9, "High VRAM / RAM required"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-09-19T10:00:00.000Z",
+        downloads=1900000,
+        likes=3100,
         release_year=2024,
     ),
     AIModel(
@@ -539,6 +595,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q5_K_M": QuantProfile("Q5_K_M", 23.0, 25.0, 27.5, 38.0, 9, "Highest reasoning 5-bit"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2025-01-20T08:00:00.000Z",
+        downloads=2300000,
+        likes=3900,
         release_year=2025,
     ),
 
@@ -566,6 +625,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q5_K_M": QuantProfile("Q5_K_M", 48.0, 52.0, 56.0, 72.0, 9, "5-bit profile"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-12-06T18:00:00.000Z",
+        downloads=3800000,
+        likes=5600,
         release_year=2024,
     ),
 
@@ -593,6 +655,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 12.0, 13.5, 15.2, 20.0, 10, "High resolution 8-bit"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-09-25T14:00:00.000Z",
+        downloads=1400000,
+        likes=2200,
         release_year=2024,
     ),
     AIModel(
@@ -618,6 +683,9 @@ MODEL_CATALOG: List[AIModel] = [
             "Q8_0": QuantProfile("Q8_0", 8.8, 9.9, 11.2, 15.0, 10, "High clarity 8-bit"),
         },
         default_quant="Q4_K_M",
+        last_modified_iso="2024-08-06T09:00:00.000Z",
+        downloads=950000,
+        likes=1800,
         release_year=2024,
     ),
 ]

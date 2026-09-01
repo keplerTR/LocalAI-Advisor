@@ -892,7 +892,31 @@ class LocalAIAdvisorApp(ctk.CTk):
                 else:
                     cutoff = None
                 if cutoff:
-                    filtered = [r for r in filtered if r.model.last_modified_iso and r.model.last_modified_iso[:10] >= cutoff.strftime('%Y-%m-%d')]
+                    cutoff_str = cutoff.strftime('%Y-%m-%d')
+                    def model_matches_date(r):
+                        # 1. Check last_modified_iso
+                        if r.model.last_modified_iso:
+                            try:
+                                iso_str = str(r.model.last_modified_iso)[:10]
+                                if iso_str >= cutoff_str:
+                                    return True
+                            except Exception:
+                                pass
+                        # 2. Check created_at_iso
+                        if r.model.created_at_iso:
+                            try:
+                                iso_str = str(r.model.created_at_iso)[:10]
+                                if iso_str >= cutoff_str:
+                                    return True
+                            except Exception:
+                                pass
+                        # 3. Check release_year
+                        if r.model.release_year:
+                            if r.model.release_year >= cutoff.year:
+                                return True
+                        return False
+
+                    filtered = [r for r in filtered if model_matches_date(r)]
 
         if not filtered:
             no_res = ctk.CTkFrame(self.rows_container, fg_color="#151D2E", corner_radius=10, border_width=1, border_color="#26354D")
@@ -972,11 +996,22 @@ class LocalAIAdvisorApp(ctk.CTk):
             text_color="#94A3B8",
         ).pack(side="left")
 
-        # Multi-language rating
-        stars = "🌐 " + ("★" * rec.model.multilingual_score)
+        # Multi-language rating, downloads, likes
+        meta_str = "🌐 " + ("★" * rec.model.multilingual_score)
+        if rec.model.downloads > 0:
+            if rec.model.downloads >= 1_000_000:
+                dl_str = f"{rec.model.downloads / 1_000_000:.1f}M"
+            elif rec.model.downloads >= 1000:
+                dl_str = f"{rec.model.downloads / 1000:.0f}k"
+            else:
+                dl_str = str(rec.model.downloads)
+            meta_str += f"  •  📥 {dl_str}"
+        if rec.model.likes > 0:
+            meta_str += f"  •  ❤️ {rec.model.likes}"
+
         ctk.CTkLabel(
             title_row,
-            text=stars,
+            text=meta_str,
             font=ctk.CTkFont(size=11),
             text_color="#FBBF24",
         ).pack(side="left", padx=(10, 0))

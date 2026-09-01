@@ -59,8 +59,9 @@ class OnlineModelSync:
             return float('inf')
 
     HF_API_URLS = [
-        "https://huggingface.co/api/models?search=gguf&sort=downloads&direction=-1&limit=50",
-        "https://huggingface.co/api/models?pipeline_tag=text-generation&sort=trendingScore&direction=-1&limit=35",
+        "https://huggingface.co/api/models?search=gguf&sort=downloads&direction=-1&limit=60&full=true",
+        "https://huggingface.co/api/models?pipeline_tag=text-generation&sort=trendingScore&direction=-1&limit=40&full=true",
+        "https://huggingface.co/api/models?search=gguf&sort=lastModified&direction=-1&limit=50&full=true",
     ]
 
     # Non-LLM keywords to strictly ignore
@@ -267,6 +268,11 @@ class OnlineModelSync:
 
             ollama_tag = cls._guess_ollama_tag(lower_name, params_b)
 
+            downloads = int(item.get("downloads") or 0)
+            likes = int(item.get("likes") or 0)
+            tags = item.get("tags") or []
+            created_at_iso = item.get("createdAt")
+
             return AIModel(
                 id=f"hf-{repo_id.replace('/', '-').lower()}",
                 name=clean_name if clean_name else raw_name,
@@ -292,6 +298,10 @@ class OnlineModelSync:
                 active_params_b=active_params_b,
                 is_uncensored=is_uncensored,
                 last_modified_iso=last_modified_iso,
+                created_at_iso=created_at_iso,
+                downloads=downloads,
+                likes=likes,
+                tags=tags,
             )
         except Exception:
             return None
@@ -407,12 +417,27 @@ class OnlineModelSync:
     def _merge_with_builtins(cls, discovered: List[AIModel]) -> List[AIModel]:
         merged_dict: Dict[str, AIModel] = {}
         seen_keys = set()
+        discovered_map = {d.huggingface_repo.lower(): d for d in discovered if d}
 
         for m in MODEL_CATALOG:
             norm_name = re.sub(r"[^a-zA-Z0-9]", "", m.name.lower())
+            repo_key = m.huggingface_repo.lower()
+
+            # Enrich built-in catalog model with live Hugging Face stats
+            if repo_key in discovered_map:
+                disc = discovered_map[repo_key]
+                if disc.downloads > 0:
+                    m.downloads = disc.downloads
+                if disc.likes > 0:
+                    m.likes = disc.likes
+                if disc.last_modified_iso:
+                    m.last_modified_iso = disc.last_modified_iso
+                if disc.tags:
+                    m.tags = disc.tags
+
             merged_dict[m.id] = m
             seen_keys.add(norm_name)
-            seen_keys.add(m.huggingface_repo.lower())
+            seen_keys.add(repo_key)
 
         for d in discovered:
             if not d:
@@ -467,6 +492,10 @@ class OnlineModelSync:
             "active_params_b": m.active_params_b,
             "is_uncensored": m.is_uncensored,
             "last_modified_iso": m.last_modified_iso,
+            "created_at_iso": m.created_at_iso,
+            "downloads": m.downloads,
+            "likes": m.likes,
+            "tags": m.tags,
             "quant_profiles": {
                 k: {
                     "quant_name": q.quant_name,
@@ -503,6 +532,9 @@ class OnlineModelSync:
                     description=q_data.get("description", ""),
                 )
 
+            year = int(d.get("release_year") or cls._infer_release_year(d.get("name", ""), d.get("huggingface_repo", "")))
+            mod_iso = d.get("last_modified_iso") or f"{year}-01-15T00:00:00.000Z"
+
             return AIModel(
                 id=d["id"],
                 name=d["name"],
@@ -521,11 +553,15 @@ class OnlineModelSync:
                 quant_profiles=quants,
                 default_quant=d.get("default_quant", "Q4_K_M"),
                 strengths=d.get("strengths", []),
-                release_year=int(d.get("release_year") or cls._infer_release_year(d.get("name", ""), d.get("huggingface_repo", ""))),
+                release_year=year,
                 is_moe=d.get("is_moe", False),
                 active_params_b=d.get("active_params_b"),
                 is_uncensored=d.get("is_uncensored", False),
-                last_modified_iso=d.get("last_modified_iso"),
+                last_modified_iso=mod_iso,
+                created_at_iso=d.get("created_at_iso"),
+                downloads=int(d.get("downloads", 0)),
+                likes=int(d.get("likes", 0)),
+                tags=d.get("tags", []),
             )
         except Exception:
             return None
