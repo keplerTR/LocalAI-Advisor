@@ -73,14 +73,62 @@ class SystemRecommendationReport:
 class RecommenderEngine:
     """Calculates hardware-model compatibility, speed, and ranking."""
 
+    BPW_MAP = {"Q4_K_M": 4.5, "Q5_K_M": 5.5, "Q8_0": 8.5, "FP16": 16.0}
+
+    @classmethod
+    def _estimate_speed(cls, params_b, quant_name, gpu_bw_gbps, ram_bw_gbps, 
+                         vram_gb, is_moe, active_params_b, has_avx2, inference_mode):
+        bpw = cls.BPW_MAP.get(quant_name, 4.5)
+        
+        # Model weight size in GB
+        total_model_gb = (params_b * bpw) / (8 * 1.0)  # billions * bits / 8 = GB, + ~10% overhead
+        total_model_gb *= 1.10  # 10% activation/tensor overhead
+        
+        # For MoE: active parameters determine decode throughput  
+        active_b = active_params_b if (is_moe and active_params_b) else params_b
+        active_model_gb = (active_b * bpw) / 8 * 1.10
+        
+        # KV cache rough estimate (assume 4k context for speed estimation)
+        kv_cache_gb = 0.3 if params_b <= 3.5 else (0.5 if params_b <= 9 else (0.8 if params_b <= 16 else (1.2 if params_b <= 35 else 2.0)))
+        
+        GPU_EFF = 0.55   # GPU memory bandwidth utilization efficiency
+        CPU_EFF_AVX2 = 0.45
+        CPU_EFF_BASIC = 0.30
+        cpu_eff = CPU_EFF_AVX2 if has_avx2 else CPU_EFF_BASIC
+        
+        if inference_mode == InferenceMode.FULL_VRAM:
+            # Full GPU: speed = (GPU_BW * efficiency) / (active_model_size + kv_cache)
+            tps = (gpu_bw_gbps * GPU_EFF) / (active_model_gb + kv_cache_gb) if (active_model_gb + kv_cache_gb) > 0 else 999
+            return tps
+            
+        elif inference_mode == InferenceMode.PARTIAL_OFFLOAD:
+            # Hybrid: Amdahl's Law - GPU handles fraction, CPU handles rest
+            gpu_fraction = min(1.0, vram_gb / (total_model_gb + kv_cache_gb)) if (total_model_gb + kv_cache_gb) > 0 else 1.0
+            t_gpu = (gpu_fraction * active_model_gb) / (gpu_bw_gbps * GPU_EFF) if gpu_bw_gbps > 0 else 999
+            t_cpu = ((1 - gpu_fraction) * active_model_gb) / (ram_bw_gbps * cpu_eff) if ram_bw_gbps > 0 else 999
+            pcie_overhead = 0.002  # ~2ms PCIe transfer latency per token
+            t_total = t_gpu + t_cpu + pcie_overhead
+            tps = 1.0 / t_total if t_total > 0 else 0.5
+            return tps
+            
+        else:  # CPU_ONLY
+            # Pure CPU: speed = (RAM_BW * cpu_efficiency) / (active_model_size + kv_cache)
+            tps = (ram_bw_gbps * cpu_eff) / (active_model_gb + kv_cache_gb) if (active_model_gb + kv_cache_gb) > 0 else 999
+            return tps
+
     @classmethod
     def evaluate_model(cls, specs: SystemSpecs, model: AIModel) -> ModelRecommendation:
+        from datetime import datetime
         gpu: Optional[GPUInfo] = specs.primary_gpu
-        vram = gpu.vram_total_gb if (gpu and gpu.is_dedicated) else 0.0
+        vram = specs.total_dedicated_vram_gb
+        gpu_bw_gbps = (gpu.memory_bandwidth_gbps * max(1, specs.gpu_count)) if gpu else 0.0
+        ram_bw_gbps = specs.ram_bandwidth_gbps
         is_nvidia = bool(gpu and gpu.vendor == "NVIDIA")
         total_ram = specs.ram_total_gb
         avail_ram = specs.ram_available_gb
         has_avx2 = specs.cpu.has_avx2
+        is_moe = model.is_moe
+        active_params_b = model.active_params_b
 
         # Select best quantization profile based on hardware
         preferred_quant_names = ["Q5_K_M", "Q4_K_M", "Q8_0"] if vram >= 12.0 else ["Q4_K_M", "Q5_K_M", "Q8_0"]
@@ -98,11 +146,15 @@ class RecommenderEngine:
         vram_needed = quant.min_vram_gb_4k
         ram_needed = quant.min_ram_gb_cpu
         notes = []
+        
+        if is_moe:
+            notes.append(f"MoE Architecture: {model.parameters_b}B total / {active_params_b}B active per token")
 
         # Inference Mode & Score Calculation
         if vram > 0 and vram_needed <= (vram * 0.92):
             mode = InferenceMode.FULL_VRAM
             badge_label = "⚡ 100% GPU VRAM"
+            if is_moe: badge_label += " (MoE)"
             status_label = "Perfect Fit (Full VRAM)"
             status_color = "#10B981"  # Emerald Green
 
@@ -117,26 +169,17 @@ class RecommenderEngine:
             else:
                 context_comfort = "4k - 8k Context Window"
                 base_score += 2
+                
+            if is_moe:
+                base_score += 3
 
             fit_score = min(100, base_score)
-
-            # Speed estimation
-            if model.parameters_b <= 3.5:
-                speed_str = "80 - 130+ tok/s" if is_nvidia else "60 - 95 tok/s"
-            elif model.parameters_b <= 9.0:
-                speed_str = "45 - 75 tok/s" if is_nvidia else "35 - 55 tok/s"
-            elif model.parameters_b <= 16.0:
-                speed_str = "25 - 45 tok/s" if is_nvidia else "18 - 30 tok/s"
-            elif model.parameters_b <= 35.0:
-                speed_str = "15 - 28 tok/s" if is_nvidia else "10 - 20 tok/s"
-            else:
-                speed_str = "8 - 16 tok/s"
-
             notes.append("100% of model layers loaded into GPU VRAM for maximum speed.")
 
         elif vram > 0 and (vram_needed * 0.45) <= vram and ram_needed <= (total_ram * 0.88):
             mode = InferenceMode.PARTIAL_OFFLOAD
             badge_label = "⚖️ Hybrid (GPU + RAM)"
+            if is_moe: badge_label += " (MoE)"
             status_label = "Hybrid Mode (Partial GPU Offload)"
             status_color = "#3B82F6"  # Royal Blue
 
@@ -144,16 +187,10 @@ class RecommenderEngine:
             context_comfort = "4k - 8k Context (Hybrid)"
             notes.append(f"Model split between {vram:.1f} GB VRAM and System RAM.")
 
-            if model.parameters_b <= 9.0:
-                speed_str = "15 - 28 tok/s"
-            elif model.parameters_b <= 16.0:
-                speed_str = "8 - 16 tok/s"
-            else:
-                speed_str = "4 - 8 tok/s"
-
         elif ram_needed <= (avail_ram * 0.85) or ram_needed <= (total_ram * 0.80):
             mode = InferenceMode.CPU_ONLY
             badge_label = "💻 Pure CPU / AVX2"
+            if is_moe: badge_label += " (MoE)"
             status_label = "CPU Mode (Optimized)"
             status_color = "#F59E0B"  # Amber
 
@@ -161,24 +198,33 @@ class RecommenderEngine:
             context_comfort = "2k - 4k Context (CPU Bound)"
             notes.append("Running on CPU instructions. Performance depends on RAM speed.")
 
-            if model.parameters_b <= 3.5:
-                speed_str = "18 - 35 tok/s" if has_avx2 else "10 - 18 tok/s"
-            elif model.parameters_b <= 9.0:
-                speed_str = "6 - 14 tok/s" if has_avx2 else "3 - 7 tok/s"
-            elif model.parameters_b <= 16.0:
-                speed_str = "3 - 7 tok/s"
-            else:
-                speed_str = "1 - 3 tok/s (Slow)"
-
         else:
             mode = InferenceMode.CPU_ONLY
             badge_label = "⚠️ Insufficient RAM"
+            if is_moe: badge_label += " (MoE)"
             status_label = "Out of Memory"
             status_color = "#EF4444"  # Red
             fit_score = 25
             context_comfort = "Low Memory Warning"
-            speed_str = "< 1 tok/s"
             notes.append("System memory is insufficient for this model.")
+
+        current_year = datetime.now().year
+        if model.release_year and model.release_year >= current_year:
+            fit_score = min(100, fit_score + 2)
+
+        tps = cls._estimate_speed(
+            model.parameters_b, quant.quant_name, gpu_bw_gbps, ram_bw_gbps, vram, 
+            is_moe, active_params_b, has_avx2, mode
+        )
+        
+        tps = max(0.5, round(tps, 1))
+        if mode == InferenceMode.CPU_ONLY and fit_score == 25: # OOM
+            speed_str = "< 1 tok/s"
+        else:
+            if tps >= 10:
+                speed_str = f"~{int(tps)} tok/s"
+            else:
+                speed_str = f"~{tps:.1f} tok/s"
 
         return ModelRecommendation(
             model=model,
@@ -214,48 +260,66 @@ class RecommenderEngine:
         best_coder = None
         best_vision = None
 
-        # 1. ⚡ Speed Champion
+        vram = specs.total_dedicated_vram_gb
+        
+        # Determine parameter range targets based on hardware tier
+        if vram >= 24:
+            speed_max_b = 14.0    # Speed champion = fast big model
+            sweet_min_b = 14.0    # Sweet spot = 14B-35B
+            sweet_max_b = 35.0
+        elif vram >= 12:
+            speed_max_b = 9.0
+            sweet_min_b = 7.0
+            sweet_max_b = 16.0
+        elif vram >= 7.5:
+            speed_max_b = 3.5
+            sweet_min_b = 7.0
+            sweet_max_b = 9.5
+        elif vram >= 4:
+            speed_max_b = 3.5
+            sweet_min_b = 3.0
+            sweet_max_b = 8.0
+        else:
+            speed_max_b = 1.5
+            sweet_min_b = 1.0
+            sweet_max_b = 3.5
+        
+        # Speed Champion: best fitting model up to speed_max_b
         for r in evaluated:
-            if r.model.parameters_b <= 3.5 and r.fit_score >= 80:
+            if r.model.parameters_b <= speed_max_b and r.fit_score >= 80:
                 speed_champ = r
                 speed_champ.is_top_pick = True
                 speed_champ.rank_category = "⚡ Speed Champion"
                 break
-
-        # 2. ⚖️ Sweet Spot
+        
+        # Sweet Spot: largest GENERAL model in sweet range with good fit
         for r in evaluated:
-            if 7.0 <= r.model.parameters_b <= 9.5 and r.fit_score >= 85 and r.model.category == ModelCategory.GENERAL:
-                sweet_spot = r
-                sweet_spot.is_top_pick = True
-                sweet_spot.rank_category = "⚖️ Sweet Spot"
-                break
-        if not sweet_spot:
-            for r in evaluated:
-                if 3.0 <= r.model.parameters_b <= 9.5 and r.fit_score >= 70:
+            if sweet_min_b <= r.model.parameters_b <= sweet_max_b and r.fit_score >= 75:
+                if r.model.category == ModelCategory.GENERAL or not sweet_spot:
                     sweet_spot = r
                     sweet_spot.is_top_pick = True
                     sweet_spot.rank_category = "⚖️ Sweet Spot"
                     break
-
-        # 3. 🧠 Deep Reasoning
+        
+        # Deep Reasoning: largest REASONING model with fit >= 70
         for r in evaluated:
-            if r.model.category == ModelCategory.REASONING and r.fit_score >= 70:
+            if r.model.category == ModelCategory.REASONING and r.fit_score >= 65:
                 max_intel = r
                 max_intel.is_top_pick = True
                 max_intel.rank_category = "🧠 Deep Reasoning"
                 break
-
-        # 4. 💻 Coding & Dev
+        
+        # Coding: largest CODING model with fit >= 70  
         for r in evaluated:
-            if r.model.category == ModelCategory.CODING and r.fit_score >= 70:
+            if r.model.category == ModelCategory.CODING and r.fit_score >= 65:
                 best_coder = r
                 best_coder.is_top_pick = True
                 best_coder.rank_category = "💻 Coding & Dev"
                 break
-
-        # 5. 👁️ Vision
+        
+        # Vision: largest VISION model with fit >= 60
         for r in evaluated:
-            if r.model.category == ModelCategory.VISION and r.fit_score >= 65:
+            if r.model.category == ModelCategory.VISION and r.fit_score >= 60:
                 best_vision = r
                 best_vision.is_top_pick = True
                 best_vision.rank_category = "👁️ Vision & Multimodal"
