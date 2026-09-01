@@ -39,6 +39,25 @@ def get_cache_file_path() -> str:
 class OnlineModelSync:
     """Fetches and safely parses trending GGUF & LLM models from Hugging Face."""
 
+    @classmethod
+    def get_cache_age_minutes(cls) -> float:
+        """Returns how many minutes ago the cache was last updated. Returns float('inf') if no cache."""
+        try:
+            cache_path = get_cache_file_path()
+            if not os.path.exists(cache_path):
+                return float('inf')
+            with open(cache_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            last_updated = data.get('last_updated', '')
+            if not last_updated:
+                return float('inf')
+            from datetime import datetime
+            dt = datetime.fromisoformat(last_updated)
+            elapsed = (datetime.now() - dt).total_seconds() / 60.0
+            return max(0.0, elapsed)
+        except Exception:
+            return float('inf')
+
     HF_API_URLS = [
         "https://huggingface.co/api/models?search=gguf&sort=downloads&direction=-1&limit=50",
         "https://huggingface.co/api/models?pipeline_tag=text-generation&sort=trendingScore&direction=-1&limit=35",
@@ -71,7 +90,7 @@ class OnlineModelSync:
         return list(MODEL_CATALOG)
 
     @classmethod
-    def fetch_latest_models(cls, timeout: int = 7) -> tuple[List[AIModel], str]:
+    def fetch_latest_models(cls, timeout: int = 7) -> tuple[List[AIModel], str, str]:
         """Queries Hugging Face API to discover new and trending LLMs with network safety."""
         headers = {
             "User-Agent": "LocalAI-Advisor/1.3.0 (Windows; Hardware Model Advisor)",
@@ -103,15 +122,22 @@ class OnlineModelSync:
 
         if not discovered_models:
             cached = cls.load_cached_models()
-            return cached, "Could not reach Hugging Face (Using cached offline database)"
+            last_ts = ""
+            try:
+                with open(get_cache_file_path(), 'r', encoding='utf-8') as f:
+                    last_ts = json.load(f).get('last_updated', '')
+            except Exception:
+                pass
+            return cached, "Could not reach Hugging Face (Using cached offline database)", last_ts
 
         # Merge discovered with built-ins (built-ins take priority for curated metadata)
         merged = cls._merge_with_builtins(discovered_models)
 
         # Save to local cache
-        cls._save_to_cache(merged)
+        ts = datetime.now().isoformat()
+        cls._save_to_cache(merged, ts)
 
-        return merged, f"Synced with Hugging Face ({len(merged)} models up to date)"
+        return merged, f"Synced with Hugging Face ({len(merged)} models up to date)", ts
 
     @classmethod
     def _safe_parse_hf_model(cls, item: Dict[str, Any]) -> Optional[AIModel]:
@@ -166,6 +192,43 @@ class OnlineModelSync:
                 multi_stars = 4
             else:
                 multi_stars = 3
+
+            # Extract release year from HF API
+            last_modified = item.get('lastModified', '') or item.get('last_modified', '')
+            release_year = None
+            last_modified_iso = None
+            if last_modified:
+                try:
+                    last_modified_iso = last_modified
+                    release_year = int(last_modified[:4])  # Extract year from ISO date
+                except (ValueError, IndexError):
+                    pass
+
+            UNCENSORED_KEYWORDS = ["uncensored", "abliterated", "unfiltered", "raw", "nsfw", "unleashed"]
+            lower_repo = repo_id.lower()
+            is_uncensored = any(kw in lower_repo for kw in UNCENSORED_KEYWORDS)
+
+            # MoE detection and active parameter calculation
+            is_moe = False
+            active_params_b = None
+
+            # Check for MoE patterns in name
+            moe_pattern = re.search(r'(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*[bB]', raw_name, re.IGNORECASE)
+            if moe_pattern:
+                is_moe = True
+                experts = int(moe_pattern.group(1))
+                expert_size = float(moe_pattern.group(2))
+                # Active params = typically 2 experts active out of N (router selects top-2)
+                active_params_b = round(expert_size * min(2, experts) + expert_size * 0.1, 1)  # 2 active experts + shared layers ~10%
+
+            # Also detect MoE from known model names
+            moe_keywords = ['moe', 'mixture', 'a3b', 'a14b', 'a22b']  # e.g., Qwen3-35B-A3B means 3B active
+            if any(kw in lower_repo for kw in moe_keywords) and not is_moe:
+                is_moe = True
+                # Try to extract active params from 'A{X}B' pattern
+                active_match = re.search(r'a(\d+(?:\.\d+)?)b', lower_repo, re.IGNORECASE)
+                if active_match:
+                    active_params_b = float(active_match.group(1))
 
             # 4. Clean display name
             clean_name = raw_name
@@ -230,6 +293,11 @@ class OnlineModelSync:
                 strengths=["Live Hugging Face", "GGUF Compatible", f"{params_b}B Parameters"],
                 recommended_min_vram=round(q4_size + 0.8, 1),
                 recommended_min_ram=round((q4_size * 1.35) + 1.2, 1),
+                release_year=release_year,
+                is_moe=is_moe,
+                active_params_b=active_params_b,
+                is_uncensored=is_uncensored,
+                last_modified_iso=last_modified_iso,
             )
         except Exception:
             return None
@@ -336,11 +404,13 @@ class OnlineModelSync:
         return list(merged_dict.values())
 
     @classmethod
-    def _save_to_cache(cls, models: List[AIModel]):
+    def _save_to_cache(cls, models: List[AIModel], ts: str = None):
+        if ts is None:
+            ts = datetime.now().isoformat()
         cache_path = get_cache_file_path()
         try:
             data = {
-                "last_updated": datetime.now().isoformat(),
+                "last_updated": ts,
                 "model_count": len(models),
                 "models": [cls._model_to_dict(m) for m in models if m is not None],
             }
@@ -368,6 +438,11 @@ class OnlineModelSync:
             "huggingface_repo": m.huggingface_repo,
             "default_quant": m.default_quant,
             "strengths": m.strengths,
+            "release_year": m.release_year,
+            "is_moe": m.is_moe,
+            "active_params_b": m.active_params_b,
+            "is_uncensored": m.is_uncensored,
+            "last_modified_iso": m.last_modified_iso,
             "quant_profiles": {
                 k: {
                     "quant_name": q.quant_name,
@@ -422,6 +497,11 @@ class OnlineModelSync:
                 quant_profiles=quants,
                 default_quant=d.get("default_quant", "Q4_K_M"),
                 strengths=d.get("strengths", []),
+                release_year=d.get("release_year"),
+                is_moe=d.get("is_moe", False),
+                active_params_b=d.get("active_params_b"),
+                is_uncensored=d.get("is_uncensored", False),
+                last_modified_iso=d.get("last_modified_iso"),
             )
         except Exception:
             return None
@@ -431,6 +511,7 @@ if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     print("Testing Hugging Face API sync...")
-    models, status = OnlineModelSync.fetch_latest_models()
+    models, status, ts = OnlineModelSync.fetch_latest_models()
     print(f"Status: {status}")
+    print(f"Timestamp: {ts}")
     print(f"Total Models Synced: {len(models)}")
