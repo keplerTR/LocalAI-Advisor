@@ -60,6 +60,8 @@ class OnlineModelSync:
 
     HF_API_URLS = [
         "https://huggingface.co/api/models?search=gguf&sort=downloads&direction=-1&limit=60&full=true",
+        "https://huggingface.co/api/models?search=mistral&sort=downloads&direction=-1&limit=30&full=true",
+        "https://huggingface.co/api/models?search=dolphin&sort=downloads&direction=-1&limit=30&full=true",
         "https://huggingface.co/api/models?pipeline_tag=text-generation&sort=trendingScore&direction=-1&limit=40&full=true",
         "https://huggingface.co/api/models?search=gguf&sort=lastModified&direction=-1&limit=50&full=true",
     ]

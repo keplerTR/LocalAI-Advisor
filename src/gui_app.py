@@ -779,6 +779,7 @@ class LocalAIAdvisorApp(ctk.CTk):
             ("Coding & Dev", ModelCategory.CODING.value),
             ("Vision & Multimodal", ModelCategory.VISION.value),
             ("Ultra Lightweight", ModelCategory.LIGHTWEIGHT.value),
+            ("Uncensored", ModelCategory.UNCENSORED.value),
         ]
 
         for label, val in categories:
@@ -1053,14 +1054,26 @@ class LocalAIAdvisorApp(ctk.CTk):
         right_box = ctk.CTkFrame(row, fg_color="transparent")
         right_box.pack(side="right", padx=14, pady=8)
 
+        compare_btn = ctk.CTkButton(
+            right_box,
+            text="📊 Compare & Details",
+            width=140,
+            height=26,
+            fg_color="#10B981",
+            hover_color="#059669",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda r=rec: self.show_model_comparison_modal(r),
+        )
+        compare_btn.pack(side="top", pady=2)
+
         copy_btn = ctk.CTkButton(
             right_box,
             text="📋 Ollama Command",
-            width=135,
-            height=28,
+            width=140,
+            height=26,
             fg_color="#2563EB",
             hover_color="#1D4ED8",
-            font=ctk.CTkFont(size=11, weight="bold"),
+            font=ctk.CTkFont(size=11),
             command=lambda cmd=rec.model.ollama_run_cmd: self.copy_to_clipboard(cmd),
         )
         copy_btn.pack(side="top", pady=2)
@@ -1070,8 +1083,8 @@ class LocalAIAdvisorApp(ctk.CTk):
         hf_btn = ctk.CTkButton(
             right_box,
             text="🌐 Hugging Face GGUF",
-            width=135,
-            height=24,
+            width=140,
+            height=22,
             fg_color="#1E293B",
             hover_color="#334155",
             border_width=1,
@@ -1080,6 +1093,165 @@ class LocalAIAdvisorApp(ctk.CTk):
             command=lambda u=hf_url: webbrowser.open(u),
         )
         hf_btn.pack(side="top", pady=2)
+
+    def show_model_comparison_modal(self, rec: ModelRecommendation):
+        """Displays a rich, side-by-side hardware comparison and benchmark modal for the selected model."""
+        modal = ctk.CTkToplevel(self)
+        modal.title(f"Model Diagnostic & Hardware Comparison: {rec.model.name}")
+        modal.geometry("740x620")
+        modal.minsize(680, 520)
+        modal.transient(self)
+        modal.grab_set()
+
+        scroll = ctk.CTkScrollableFrame(modal, fg_color="#0B0F19")
+        scroll.pack(fill="both", expand=True, padx=16, pady=16)
+
+        # Header Title & Fit Score Banner
+        header = ctk.CTkFrame(scroll, fg_color="#151D2E", corner_radius=10, border_width=2, border_color=rec.status_color)
+        header.pack(fill="x", pady=(0, 12))
+
+        header_top = ctk.CTkFrame(header, fg_color="transparent")
+        header_top.pack(fill="x", padx=16, pady=(12, 4))
+
+        year_str = f" ({rec.model.release_year})" if rec.model.release_year else ""
+        moe_str = " [MoE]" if rec.model.is_moe else ""
+        ctk.CTkLabel(
+            header_top,
+            text=f"{rec.model.name}{year_str}{moe_str}",
+            font=ctk.CTkFont(size=18, weight="bold"),
+            text_color="#F8FAFC",
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            header_top,
+            text=f"{rec.fit_score}% FIT",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=rec.status_color,
+            text_color="#FFFFFF",
+            corner_radius=6,
+            width=80,
+            height=24,
+        ).pack(side="right")
+
+        ctk.CTkLabel(
+            header,
+            text=f"By {rec.model.author}  •  Category: {rec.model.category.value}  •  Parameters: ~{rec.model.parameters_b}B",
+            font=ctk.CTkFont(size=11),
+            text_color="#94A3B8",
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        ctk.CTkLabel(
+            header,
+            text=rec.model.description,
+            font=ctk.CTkFont(size=11),
+            text_color="#CBD5E1",
+            wraplength=660,
+            justify="left",
+        ).pack(anchor="w", padx=16, pady=(0, 12))
+
+        # Hardware vs Model Requirements Comparison
+        hw_card = ctk.CTkFrame(scroll, fg_color="#151D2E", corner_radius=10, border_width=1, border_color="#26354D")
+        hw_card.pack(fill="x", pady=6)
+
+        ctk.CTkLabel(hw_card, text="🖥️ Hardware & Performance Compatibility", font=ctk.CTkFont(size=13, weight="bold"), text_color="#38BDF8").pack(anchor="w", padx=14, pady=(10, 6))
+
+        hw_grid = ctk.CTkFrame(hw_card, fg_color="#0E1524", corner_radius=8)
+        hw_grid.pack(fill="x", padx=14, pady=(0, 12))
+
+        # Metric rows
+        metrics = [
+            ("⚡ Estimated Throughput:", rec.estimated_speed_tps, "#34D399"),
+            ("🎮 Inference Mode:", rec.inference_mode.value, "#38BDF8"),
+            ("🎯 Recommended Quantization:", f"{rec.selected_quant.quant_name} ({rec.selected_quant.file_size_gb:.1f} GB)", "#FBBF24"),
+            ("💾 Minimum VRAM Required:", f"{rec.vram_needed_gb:.1f} GB (Your System: {self.specs.primary_gpu.vram_gb:.1f} GB Dedicated)", "#E2E8F0"),
+            ("🧠 System RAM Required:", f"{rec.ram_needed_gb:.1f} GB (Your System: {self.specs.total_ram_gb:.1f} GB Total)", "#E2E8F0"),
+        ]
+
+        for label, val, col in metrics:
+            row_f = ctk.CTkFrame(hw_grid, fg_color="transparent")
+            row_f.pack(fill="x", padx=12, pady=3)
+            ctk.CTkLabel(row_f, text=label, font=ctk.CTkFont(size=11), text_color="#94A3B8").pack(side="left")
+            ctk.CTkLabel(row_f, text=val, font=ctk.CTkFont(size=11, weight="bold"), text_color=col).pack(side="right")
+
+        # Benchmark Scorecard
+        bench_card = ctk.CTkFrame(scroll, fg_color="#151D2E", corner_radius=10, border_width=1, border_color="#26354D")
+        bench_card.pack(fill="x", pady=6)
+
+        ctk.CTkLabel(bench_card, text="📊 Benchmark Intelligence Ratings", font=ctk.CTkFont(size=13, weight="bold"), text_color="#38BDF8").pack(anchor="w", padx=14, pady=(10, 6))
+
+        bench_grid = ctk.CTkFrame(bench_card, fg_color="#0E1524", corner_radius=8)
+        bench_grid.pack(fill="x", padx=14, pady=(0, 12))
+
+        benchmarks = [
+            ("💻 Coding & Software Engineering:", f"{rec.model.coding_score} / 10", "#38BDF8"),
+            ("🧠 Math & Deep Reasoning:", f"{rec.model.reasoning_score} / 10", "#A855F7"),
+            ("💬 General Knowledge & Chat:", f"{rec.model.general_score} / 10", "#10B981"),
+            ("🌐 Multilingual & Turkish:", "★" * rec.model.multilingual_score + f" ({rec.model.multilingual_score}/5)", "#FBBF24"),
+        ]
+
+        for label, val, col in benchmarks:
+            row_f = ctk.CTkFrame(bench_grid, fg_color="transparent")
+            row_f.pack(fill="x", padx=12, pady=3)
+            ctk.CTkLabel(row_f, text=label, font=ctk.CTkFont(size=11), text_color="#94A3B8").pack(side="left")
+            ctk.CTkLabel(row_f, text=val, font=ctk.CTkFont(size=11, weight="bold"), text_color=col).pack(side="right")
+
+        # Available Quantization Profiles Table
+        if rec.model.quant_profiles:
+            q_card = ctk.CTkFrame(scroll, fg_color="#151D2E", corner_radius=10, border_width=1, border_color="#26354D")
+            q_card.pack(fill="x", pady=6)
+
+            ctk.CTkLabel(q_card, text="📦 Quantization Variants (GGUF Precision Comparison)", font=ctk.CTkFont(size=13, weight="bold"), text_color="#38BDF8").pack(anchor="w", padx=14, pady=(10, 6))
+
+            for q_name, q in rec.model.quant_profiles.items():
+                q_row = ctk.CTkFrame(q_card, fg_color="#0E1524", corner_radius=6)
+                q_row.pack(fill="x", padx=14, pady=3)
+                is_selected = (q_name == rec.selected_quant.quant_name)
+                badge_col = "#10B981" if is_selected else "#475569"
+
+                q_top = ctk.CTkFrame(q_row, fg_color="transparent")
+                q_top.pack(fill="x", padx=10, pady=(6, 2))
+                ctk.CTkLabel(q_top, text=f"Profile {q.quant_name}" + (" (Recommended)" if is_selected else ""), font=ctk.CTkFont(size=11, weight="bold"), text_color=badge_col).pack(side="left")
+                ctk.CTkLabel(q_top, text=f"{q.file_size_gb:.1f} GB Disk | ~{q.min_vram_gb_4k:.1f} GB VRAM | Quality: {q.quality_score}/10", font=ctk.CTkFont(size=10), text_color="#94A3B8").pack(side="right")
+                if q.description:
+                    ctk.CTkLabel(q_row, text=q.description, font=ctk.CTkFont(size=10), text_color="#CBD5E1").pack(anchor="w", padx=10, pady=(0, 6))
+
+        # Action Buttons Row
+        action_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        action_row.pack(fill="x", pady=(12, 0))
+
+        ctk.CTkButton(
+            action_row,
+            text="📋 Copy Ollama Command",
+            height=32,
+            fg_color="#2563EB",
+            hover_color="#1D4ED8",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda cmd=rec.model.ollama_run_cmd: self.copy_to_clipboard(cmd),
+        ).pack(side="left", padx=(0, 8))
+
+        hf_url = f"https://huggingface.co/{rec.model.huggingface_repo}" if "/" in rec.model.huggingface_repo else f"https://huggingface.co/models?search={rec.model.huggingface_repo}"
+        ctk.CTkButton(
+            action_row,
+            text="🌐 Open Hugging Face",
+            height=32,
+            fg_color="#1E293B",
+            hover_color="#334155",
+            border_width=1,
+            border_color="#334155",
+            font=ctk.CTkFont(size=11),
+            command=lambda u=hf_url: webbrowser.open(u),
+        ).pack(side="left", padx=4)
+
+        ctk.CTkButton(
+            action_row,
+            text="Close",
+            width=90,
+            height=32,
+            fg_color="#334155",
+            hover_color="#475569",
+            font=ctk.CTkFont(size=11),
+            command=modal.destroy,
+        ).pack(side="right")
 
     def copy_to_clipboard(self, text: str):
         self.clipboard_clear()
